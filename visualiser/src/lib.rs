@@ -16,11 +16,11 @@ mod params;
 mod render;
 mod surface;
 
-use analysis::{BINS_PER_OCTAVE, BassMeter, F_MIN, N_BINS, Vqt};
+use analysis::{BINS_PER_OCTAVE, BassMeter, F_MIN, KickDetector, N_BINS, Vqt};
 use audio::{Capture, Channel, Source};
 use eframe::egui;
 use midi::{Bindings, Controller};
-use params::{Backdrop, BassStyle, DEFS, LyricsPlace, Material, Mirror, P, PALETTES, Params, SavedParams, Shape, def_of};
+use params::{Backdrop, BassStyle, BassTrigger, DEFS, LyricsPlace, Material, Mirror, P, PALETTES, Params, SavedParams, Shape, def_of};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::time::Instant;
@@ -176,6 +176,7 @@ struct Options {
     stereo: bool,
     /// Self-test: draw bass as a fill of the dark areas.
     underlay: bool,
+    kick: bool,
     overrides: Vec<(String, f32)>,
     /// Self-test: show this slider's description as if the pointer were resting on it.
     demo_hint: Option<String>,
@@ -216,6 +217,7 @@ impl Default for Options {
             surface: false,
             stereo: false,
             underlay: false,
+            kick: false,
             overrides: Vec::new(),
             demo_hint: None,
             lyrics: false,
@@ -262,6 +264,7 @@ fn parse_options() -> Options {
             "--controller" => o.surface = true,
             "--stereo" => o.stereo = true,
             "--underlay" => o.underlay = true,
+            "--kick" => o.kick = true,
             "--show-hint" => o.demo_hint = args.next(),
             "--lyrics" => o.lyrics = true,
             "--lyrics-justify" => o.lyrics_justify = true,
@@ -503,6 +506,7 @@ struct App {
     /// Width over height of the picture area, from the last frame drawn.
     aspect: f32,
     bass: BassMeter,
+    kick: KickDetector,
     samples: Vec<f32>,
     fresh: Vec<f32>,
     db: [Vec<f32>; 2],
@@ -674,6 +678,9 @@ impl App {
         if options.underlay {
             params.bass_style = BassStyle::Underlay;
         }
+        if options.kick {
+            params.bass_trigger = BassTrigger::Kick;
+        }
         for (key, value) in &options.overrides {
             if let Some(d) = DEFS.iter().find(|d| d.key == key) {
                 params.set(d.id, *value);
@@ -703,6 +710,7 @@ impl App {
             clearance: 0.0,
             aspect: 16.0 / 9.0,
             bass: BassMeter::new(sample_rate),
+            kick: KickDetector::new(sample_rate),
             samples: Vec::new(),
             fresh: Vec::new(),
             db: [vec![analysis::SILENCE_DB; N_BINS], vec![analysis::SILENCE_DB; N_BINS]],
@@ -943,6 +951,7 @@ impl App {
         if rebuild {
             if sample_rate != self.vqt.sample_rate {
                 self.bass = BassMeter::new(sample_rate);
+                self.kick = KickDetector::new(sample_rate);
             }
             self.vqt = Vqt::new(sample_rate, window_s, detail);
             self.window_change = None;
@@ -1048,7 +1057,12 @@ impl App {
         } else {
             p.get(P::Reference)
         };
-        let hit = ((bass_db - (self.bass_reference_db - BASS_RANGE_DB)) / BASS_RANGE_DB).clamp(0.0, 1.0);
+        // The kick detector is kept listening in either mode, so it is ready the moment it is chosen.
+        let kick = self.kick.feed(&self.fresh, p.get(P::KickSensitivity), p.get(P::KickInterval) / 1000.0);
+        let hit = match p.bass_trigger {
+            BassTrigger::Bass => ((bass_db - (self.bass_reference_db - BASS_RANGE_DB)) / BASS_RANGE_DB).clamp(0.0, 1.0),
+            BassTrigger::Kick => kick,
+        };
         let release = (-dt * 1000.0 / p.get(P::BassRelease)).exp();
         self.bass_env = hit.max(self.bass_env * release);
 
@@ -2354,8 +2368,20 @@ impl App {
             if self.section(ui, "Bass boost") {
             let r = ui.checkbox(&mut self.params.bass_boost, "On");
             self.describe(&r, "Bass hits drive a pulse in a contrasting colour that grows from the middle of the picture, and optionally brighten the whole picture too. On the controller: S button 6.");
+            ui.horizontal(|ui| {
+                ui.label("Follows");
+                for t in BassTrigger::ALL {
+                    let r = ui.selectable_value(&mut self.params.bass_trigger, t, t.label());
+                    self.describe(&r, "What sets the bass effect off. Bass: how loud everything below the bass cutoff is, so kick drums, bass guitar and sub bass all drive it. Kick: kick drums only. A held bass note or a bass line is left out however loud it is, and when the drums drop out the effect stops at once. Kick has its own two sliders, below, and does not use Bass cutoff. On the controller: R button 6.");
+                }
+            });
             for id in [P::BassAmount, P::BassCutoff, P::BassRelease, P::BassGlow] {
                 self.slider(ui, id);
+            }
+            if self.params.bass_trigger == BassTrigger::Kick {
+                for id in [P::KickSensitivity, P::KickInterval] {
+                    self.slider(ui, id);
+                }
             }
             ui.horizontal(|ui| {
                 for s in BassStyle::ALL {
