@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Lyrics fade away when the singing stops.** A line now fades out slowly once it has been sung and the next one comes in quickly, so the words are no longer left on screen through a stretch of music with no singing, the introduction included. Two new sliders in the Lyrics section, Lyrics fade out and Lyrics fade in. Lines that follow straight on from one another look as before.
+
 ## 0.4.1 (2026-10-10)
 
 An Android release; the Windows and macOS apps are the same as 0.4.0 apart from the version number.

@@ -54,6 +54,8 @@ pub enum P {
     StarTurn,
     StarTurnHold,
     LyricsActive,
+    LyricsFadeOut,
+    LyricsFadeIn,
 }
 
 pub struct Def {
@@ -83,7 +85,7 @@ const fn def(
     Def { id, key, name, unit, min, max, default, log, help }
 }
 
-pub const N_PARAMS: usize = 48;
+pub const N_PARAMS: usize = 50;
 pub const N_PALETTES: usize = 28;
 
 pub const DEFS: [Def; N_PARAMS] = [
@@ -135,6 +137,8 @@ pub const DEFS: [Def; N_PARAMS] = [
     def(P::StarTurn, "star_turn", "Star flight turn", "", 0.0, 1.0, 0.0, false, "Above 0, each bass hit throws the flight through the stars into a turn: the point the stars stream from swings away from the middle, a different way each hit, and the stars slide across before it straightens up again. Higher values turn harder. It follows the same bass as the bass pulse."),
     def(P::StarTurnHold, "star_turn_hold", "Star flight turn hold", "s", 0.0, 4.0, 0.0, false, "How long a turn is held at its fullest before it straightens up. 0 straightens as soon as the bass hit dies away; longer keeps the flight banked over, so with hits coming steadily it swings from one heading to the next without levelling out between."),
     def(P::LyricsActive, "lyrics_active", "Active line strength", "", 0.0, 1.0, 0.5, false, "How much the line being sung stands out from the other lyrics. 0 draws it like the rest. Higher makes it paler, more solid and gives it a glow that follows the bass, and in the crawl dims the lines around it. Where the lyrics time every word, it is the word being sung that stands out. Balance it against Lyrics strength, which sets how much the lyrics show at all."),
+    def(P::LyricsFadeOut, "lyrics_fade_out", "Lyrics fade out", "s", 0.2, 10.0, 2.0, true, "How slowly a line fades away once it has been sung, so the words are not left on screen through a stretch of music with no singing. A line is over when the next one starts, or where the lyrics mark a break; with a long wait after it, it is taken to last about as long as its words take to sing. Lines that follow straight on from one another are not affected."),
+    def(P::LyricsFadeIn, "lyrics_fade_in", "Lyrics fade in", "ms", 20.0, 1000.0, 150.0, true, "How quickly a line comes in. It starts this long before the line is sung and is fully shown as the singing starts, so after a break the words are back just in time."),
 ];
 
 pub fn def_of(id: P) -> &'static Def {

@@ -1467,6 +1467,11 @@ impl App {
         }
     }
 
+    /// How much the lyrics show at `now`, with the fades as set in the panel.
+    fn lyric_presence(&self, lines: &[lyrics::Line], now: f64) -> f32 {
+        lyrics::presence(lines, now, self.params.get(P::LyricsFadeOut) as f64, self.params.get(P::LyricsFadeIn) as f64 / 1000.0)
+    }
+
     /// Two colours for the lyrics from the palette in use, so the words
     /// belong to the picture: one for words waiting or already sung, and a
     /// brighter one for the word being sung.
@@ -1602,15 +1607,20 @@ impl App {
     /// line being sung, the one before it fading out above and the one to
     /// come small below.
     fn draw_lyrics_block(&self, painter: &egui::Painter, picture: egui::Rect, lines: &[lyrics::Line], now: f64, size: f32, place: LyricsPlace) {
-        /// A line is brought in this long before it is sung, so it can be read in time.
-        const LEAD_S: f64 = 0.15;
-        /// How long the line before takes to fade away.
+        /// How long the line before takes to fade away once the next has come.
         const LEAVE_S: f64 = 0.5;
-        let t = now + LEAD_S;
+        // A line is brought in this long before it is sung, so it can be read in time.
+        let lead = self.params.get(P::LyricsFadeIn) as f64 / 1000.0;
+        let fade_out = self.params.get(P::LyricsFadeOut) as f64;
+        let t = now + lead;
         let started = lines.partition_point(|line| line.start <= t);
-        let current = started.checked_sub(1);
-        let previous = started.checked_sub(2).map(|i| &lines[i]);
-        let next = lines.get(started);
+        // A line with no words only marks where the one before it ends.
+        let worded = |i: &usize| !lines[*i].text.is_empty();
+        let current = (0..started).rev().find(worded);
+        let previous = current.and_then(|i| (0..i).rev().find(worded));
+        let next = (started..lines.len()).find(worded).map(|i| &lines[i]);
+        // How much of a line still shows: it fades away once it has been sung.
+        let left = |i: usize| lines[i].left(lines.get(i + 1).map_or(f64::MAX, |line| line.start), now, fade_out);
         let smooth = |x: f64| {
             let x = x.clamp(0.0, 1.0) as f32;
             x * x * (3.0 - 2.0 * x)
@@ -1639,24 +1649,23 @@ impl App {
         let age = current.map_or(f64::MAX, |i| t - lines[i].start);
         // The new line comes in over the second half of its lead, once the
         // line before has moved out of its way.
-        let arrive = smooth(age / (0.5 * LEAD_S) - 1.0);
+        let arrive = smooth(age / (0.5 * lead) - 1.0);
         let mut height = size * 1.2;
-        if let Some(i) = current.filter(|i| !lines[*i].text.is_empty()) {
-            // A line left standing through a long gap dims, so it is not taken for the one being sung.
-            let held = 1.0 - 0.65 * smooth((age - 10.0) / 2.0);
+        // With a stretch of music and no singing after it, the line goes, and what is round it with it.
+        let shown = current.map_or(0.0, |i| arrive * left(i));
+        if let Some(i) = current {
             let next_start = lines.get(i + 1).map_or(f64::MAX, |line| line.start);
-            height = text(&lines[i], Some(next_start), size, middle + (1.0 - arrive) * 0.3 * size, 0.5, arrive * held);
+            height = text(&lines[i], Some(next_start), size, middle + (1.0 - arrive) * 0.3 * size, 0.5, shown);
         }
         let gap = 0.35 * size;
-        if let Some(line) = previous.filter(|line| !line.text.is_empty() && age < LEAVE_S) {
+        if let Some(i) = previous.filter(|_| age < LEAVE_S) {
             // It moves up out of the way of the new line as it fades.
-            let rise = smooth(age / (0.6 * LEAD_S));
+            let rise = smooth(age / (0.6 * lead));
             let bottom = middle + 0.6 * size + (-height / 2.0 - gap - 0.6 * size) * rise;
-            text(line, None, size, bottom, 1.0, 1.0 - smooth(age / LEAVE_S));
+            text(&lines[i], None, size, bottom, 1.0, (1.0 - smooth(age / LEAVE_S)) * left(i));
         }
-        if let Some(line) = next.filter(|line| self.params.lyrics_preview && !line.text.is_empty()) {
-            let opacity = if current.is_some() { arrive } else { 1.0 };
-            text(line, None, (size * 0.5 * 2.0).round() / 2.0, middle + height / 2.0 + gap, 0.0, opacity);
+        if let Some(line) = next.filter(|_| self.params.lyrics_preview) {
+            text(line, None, (size * 0.5 * 2.0).round() / 2.0, middle + height / 2.0 + gap, 0.0, shown);
         }
     }
 
@@ -1672,6 +1681,11 @@ impl App {
         const FADE: (f32, f32) = (1.45, 3.8);
         let started = lines.partition_point(|line| line.start <= now);
         let Some(current) = started.checked_sub(1) else { return };
+        // Through a stretch of music with no singing, the page fades away.
+        let present = self.lyric_presence(lines, now);
+        if present <= 0.0 {
+            return;
+        }
 
         // Text at the bottom edge is drawn this size; it shrinks with distance.
         let near_size = (1.7 * size * 2.0).round() / 2.0;
@@ -1742,8 +1756,8 @@ impl App {
         // The line being sung stands out the way a word being sung does: it
         // lifts, turns pale and bright, and glows; the lines round it are dimmed.
         let words = active_words(&galley, &lines[current], next_start);
-        let others = 1.0 - 0.65 * self.params.get(P::LyricsActive);
-        draw(&galley, &fit, &words, 0.0, 1.0);
+        let others = present * (1.0 - 0.65 * self.params.get(P::LyricsActive));
+        draw(&galley, &fit, &words, 0.0, present);
         // The lines already sung, further up the page and further away.
         let mut down = 0.0;
         for earlier in lines[..current].iter().rev() {
@@ -1824,10 +1838,15 @@ impl App {
         // A line is laid out straight, then every corner of every letter is
         // moved to its place on the picture.
         let layout = |line: &lyrics::Line| painter.layout_no_wrap(line.text.clone(), font.clone(), egui::Color32::WHITE);
+        // Through a stretch of music with no singing, the words fade away.
+        let present = self.lyric_presence(lines, now);
+        if present <= 0.0 {
+            return;
+        }
         // Draw a line with its left end `x` points clockwise along the arc from the top.
         let draw = |galley: &egui::Galley, words: &[LyricWord], x: f32| {
             let tall = galley.size().y;
-            let dim = if words.is_empty() { 0.7 } else { 1.0 };
+            let dim = present * if words.is_empty() { 0.7 } else { 1.0 };
             self.lyric_text(
                 painter,
                 galley,
@@ -2495,6 +2514,8 @@ impl App {
                 self.slider(ui, P::LyricsSize);
                 self.slider(ui, P::LyricsStrength);
                 self.slider(ui, P::LyricsActive);
+                self.slider(ui, P::LyricsFadeOut);
+                self.slider(ui, P::LyricsFadeIn);
                 let r = ui.checkbox(&mut self.params.lyrics_preview, "Show the next line");
                 self.describe(&r, "Show the line to come, small and dim, under the one being sung.");
                 self.slider(ui, P::LyricsOffset);
