@@ -22,7 +22,9 @@ bin="$ndk/toolchains/llvm/prebuilt/$host/bin"
 
 # Android 10, the oldest version the app runs on (minSdk in app/build.gradle).
 api=29
-target="${CARGO_TARGET_DIR:-$root/visualiser/target}"
+# Ask cargo where it builds to, so CARGO_TARGET_DIR and .cargo/config.toml both count.
+target="$(cd "$root/visualiser" && cargo metadata --format-version 1 --no-deps |
+    sed -n 's/.*"target_directory":"\([^"]*\)".*/\1/p' | sed 's#\\\\#/#g')"
 
 # Leave out the symbol tables, which would triple the size of the download.
 export CARGO_PROFILE_RELEASE_STRIP=symbols

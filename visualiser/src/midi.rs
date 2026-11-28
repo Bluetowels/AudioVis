@@ -11,6 +11,8 @@ pub enum Action {
     Toggle(Toggle),
     MirrorNext,
     ShapeNext,
+    /// Switch the bass effect between following all the bass and the kick drum.
+    TriggerNext,
     PaletteNext,
     PalettePrevious,
     TogglePanel,
@@ -25,7 +27,7 @@ pub enum Action {
 }
 
 impl Action {
-    pub const ALL: [Action; 16] = [
+    pub const ALL: [Action; 17] = [
         Action::Toggle(Toggle::FlipX),
         Action::Toggle(Toggle::FlipY),
         Action::MirrorNext,
@@ -33,6 +35,7 @@ impl Action {
         Action::Toggle(Toggle::Stereo),
         Action::Toggle(Toggle::AutoGain),
         Action::Toggle(Toggle::BassBoost),
+        Action::TriggerNext,
         Action::Toggle(Toggle::ReversePalette),
         Action::PalettePrevious,
         Action::PaletteNext,
@@ -55,6 +58,7 @@ impl Action {
             Action::Toggle(Toggle::ReversePalette) => "Reverse",
             Action::MirrorNext => "Mirror",
             Action::ShapeNext => "Shape",
+            Action::TriggerNext => "Kick only",
             Action::PaletteNext => "Pal +",
             Action::PalettePrevious => "Pal -",
             Action::TogglePanel => "Panel",
@@ -76,6 +80,7 @@ impl Action {
             Action::Toggle(Toggle::ReversePalette) => "Reverse the palette",
             Action::MirrorNext => "Step to the next mirror mode",
             Action::ShapeNext => "Switch between the cross and circle views",
+            Action::TriggerNext => "Switch the bass effect between following all the bass and only the kick drum",
             Action::PaletteNext => "Next palette",
             Action::PalettePrevious => "Previous palette",
             Action::TogglePanel => "Show or hide the settings panel",
@@ -131,6 +136,8 @@ impl Default for Bindings {
             (38, Action::Toggle(Toggle::ReversePalette)),
             (39, Action::TogglePanel),
             (64, Action::ShapeNext),
+            // R button 6, in the same strip as the bass boost switch.
+            (69, Action::TriggerNext),
             (58, Action::PalettePrevious),
             (59, Action::PaletteNext),
             (60, Action::ToggleLyrics),
@@ -329,6 +336,7 @@ impl Controller {
                     Action::Toggle(t) => params.toggle(t),
                     Action::MirrorNext => params.mirror = params.mirror.next(),
                     Action::ShapeNext => params.shape = params.shape.next(),
+                    Action::TriggerNext => params.bass_trigger = params.bass_trigger.next(),
                     Action::PaletteNext => params.step_palette(1),
                     Action::PalettePrevious => params.step_palette(-1),
                     Action::TogglePanel => *show_panel = !*show_panel,

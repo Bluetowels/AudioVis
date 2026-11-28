@@ -19,6 +19,47 @@ pub struct Line {
     pub words: Vec<(f64, String)>,
 }
 
+impl Line {
+    /// When the line has been sung, as near as can be told. Lyrics only say
+    /// when a line starts, so it is over when the next one starts (a line
+    /// with no words is often put there to mark a break in the singing), a
+    /// moment after its last word where every word is timed, or else after
+    /// about as long as its words take to sing.
+    pub fn end(&self, next_start: f64) -> f64 {
+        let sung = match self.words.last() {
+            Some((last, _)) => last + 1.0,
+            None => self.start + (0.15 * self.text.chars().count() as f64).max(2.0) + 1.0,
+        };
+        sung.min(next_start)
+    }
+
+    /// How much of the line still shows, 1 to 0: all of it until it has been
+    /// sung, then less over `fade_out` seconds.
+    pub fn left(&self, next_start: f64, now: f64, fade_out: f64) -> f32 {
+        1.0 - smooth((now - self.end(next_start)) / fade_out.max(1e-3))
+    }
+}
+
+/// 0 to 1 with an easy start and finish.
+fn smooth(x: f64) -> f32 {
+    let x = x.clamp(0.0, 1.0) as f32;
+    x * x * (3.0 - 2.0 * x)
+}
+
+/// How much the lyrics as a whole show at `now`, 0 to 1, so that they are
+/// not left standing through a stretch of music with no singing: the last
+/// line sung fades away over `fade_out` seconds, and they are back over the
+/// `fade_in` seconds before the next line starts.
+pub fn presence(lines: &[Line], now: f64, fade_out: f64, fade_in: f64) -> f32 {
+    let started = lines.partition_point(|line| line.start <= now);
+    let leaving = (0..started).rev().find(|i| !lines[*i].text.is_empty()).map_or(0.0, |i| {
+        let next_start = lines.get(i + 1).map_or(f64::MAX, |line| line.start);
+        lines[i].left(next_start, now, fade_out)
+    });
+    let arriving = lines[started..].iter().find(|line| !line.text.is_empty()).map_or(0.0, |line| smooth(1.0 - (line.start - now) / fade_in.max(1e-3)));
+    leaving.max(arriving)
+}
+
 /// A time such as `01:23.45`, `1:23` or `01:23:45`, in seconds.
 fn timestamp(tag: &str) -> Option<f64> {
     let mut parts = tag.trim().split(':');
@@ -419,6 +460,28 @@ mod tests {
         let lines = parse_lrc("[00:10.00]<00:10.00>Hello <00:10.50>big <00:11.25>world<00:12.00>");
         assert_eq!(lines[0].text, "Hello big world");
         assert_eq!(lines[0].words, vec![(10.0, "Hello ".to_string()), (10.5, "big ".to_string()), (11.25, "world".to_string())]);
+    }
+
+    #[test]
+    fn gaps() {
+        // A short line, a long wait, then two lines close together and a break marked by an empty line.
+        let lines = parse_lrc("[00:10.00]Hello\n[00:40.00]Back again\n[00:42.00]And again\n[00:43.00]\n[01:20.00]Last");
+        let at = |now: f64| presence(&lines, now, 2.0, 0.15);
+        assert_eq!(at(5.0), 0.0);
+        assert!(at(9.95) > 0.0 && at(9.95) < 1.0);
+        // "Hello" is taken to last 3 s, then fades for 2.
+        assert_eq!((at(10.0), at(13.0)), (1.0, 1.0));
+        assert_eq!(at(14.0), 0.5);
+        assert_eq!((at(15.0), at(39.0)), (0.0, 0.0));
+        // No fading between lines that follow on.
+        assert_eq!((at(40.0), at(41.9), at(42.5)), (1.0, 1.0, 1.0));
+        // The empty line ends the one before it at once.
+        assert_eq!(at(44.0), 0.5);
+        assert_eq!(at(60.0), 0.0);
+        assert_eq!(at(80.0), 1.0);
+        // Word timings give the end of a line.
+        let timed = parse_lrc("[00:10.00]<00:10.00>Hello <00:10.50>big <00:11.25>world");
+        assert_eq!(timed[0].end(f64::MAX), 12.25);
     }
 
     /// Asks the real site, so it is only run by hand:
