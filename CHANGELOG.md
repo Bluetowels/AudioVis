@@ -4,6 +4,7 @@
 
 - **Bass effect can follow the kick drum alone, all systems.** "Follows: Kick" in the Bass boost section picks kick drums out from the rest of the bass, so a held bass note or a sub bass no longer keeps the effect lit, and it stops at once when the drums drop out. Two new sliders, Kick sensitivity and Kick min interval; `--kick` starts in this mode; R button 6 on the controller switches. "Bass", the default, is as before.
 - **Lyrics fade away when the singing stops.** A line now fades out slowly once it has been sung and the next one comes in quickly, so the words are no longer left on screen through a stretch of music with no singing, the introduction included. Two new sliders in the Lyrics section, Lyrics fade out and Lyrics fade in. Lines that follow straight on from one another look as before.
+- **Preset cycle, all systems.** The Presets section can run through the saved presets by itself, in order or at random (never the same one twice running). Each is held for a set time, then every slider and colour morphs smoothly into the next preset's over a set time. Switches change half way through; stars, bass boost and the cover background fade in and out rather than popping; and a change of layout, such as cross to circle or a different mirror, dims the picture briefly as it switches.
 
 ## 0.4.1 (2026-10-10)
 
