@@ -3,7 +3,7 @@
 //! moving with the hardware. Right-click a control on it to reassign it.
 
 use crate::midi::{Action, Bindings, Controller};
-use crate::params::{DEFS, P, Params, Toggle};
+use crate::params::{BassTrigger, DEFS, P, Params, Toggle};
 use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, pos2, vec2};
 
 /// Transport block, as laid out on the unit: (control number, legend, column, row).
@@ -47,6 +47,8 @@ fn short(id: P) -> &'static str {
         P::FlightDepth => "Flight depth",
         P::LookAhead => "Look ahead",
         P::LyricsOffset => "Lyrics sync",
+        P::KickSensitivity => "Kick sens.",
+        P::KickInterval => "Kick interval",
         other => crate::params::def_of(other).name,
     }
 }
@@ -60,6 +62,7 @@ fn lit(action: Action, params: &Params, show_panel: bool, show_surface: bool, ly
         Action::Toggle(Toggle::AutoGain) => params.auto_gain,
         Action::Toggle(Toggle::BassBoost) => params.bass_boost,
         Action::Toggle(Toggle::ReversePalette) => params.reverse_palette,
+        Action::TriggerNext => params.bass_trigger == BassTrigger::Kick,
         Action::TogglePanel => show_panel,
         Action::ToggleSurface => show_surface,
         Action::ToggleLyrics => lyrics,

@@ -268,3 +268,407 @@ impl BassMeter {
         (20.0 * rms.max(1e-7).log10()).max(SILENCE_DB)
     }
 }
+
+/// Hears kick drums: a sustained bass note or a bass line does not set it
+/// off, however loud.
+///
+/// It listens for the two things a kick has together and a bass note lacks:
+/// the low end jumping above where it has just been, and the top of the
+/// spectrum jumping in the same instant (the click of the beater). Each bin
+/// of a short spectrum is compared with what it has been over the last few
+/// frames, so a note that is being held counts for nothing. Nothing is
+/// predicted from the tempo: when the kicks stop, so do the hits.
+pub struct KickDetector {
+    hop: usize,
+    hop_s: f32,
+    fft: Arc<dyn Fft<f32>>,
+    window: Vec<f32>,
+    buf: Vec<Complex32>,
+    scratch: Vec<Complex32>,
+    /// The newest samples, one window's worth, and where the next one goes.
+    recent: Vec<f32>,
+    pos: usize,
+    /// Samples taken in since the last frame.
+    waiting: usize,
+    /// Bins the kick's body is looked for in, and the bins higher up that
+    /// its click is looked for in.
+    low: std::ops::Range<usize>,
+    wide: std::ops::Range<usize>,
+    /// Size of every bin in each of the last `Self::FRAMES` frames.
+    history: Vec<f32>,
+    /// The loudest any bin has been lately, falling away slowly. Everything
+    /// is measured against it, so quiet and loud music are heard alike.
+    loudest: f32,
+    slot: usize,
+    frames: usize,
+    /// The detection value over the last half second, and room to sort it in.
+    values: Vec<f32>,
+    value_slot: usize,
+    sorted: Vec<f32>,
+    /// The largest detection value lately, falling away over seconds.
+    largest: f32,
+    /// Whether the detection value has dropped back since the last hit.
+    armed: bool,
+    since_hit_s: f32,
+    /// How many kicks have been heard.
+    pub hits: u64,
+}
+
+impl KickDetector {
+    /// Window in seconds (1024 samples at 48 kHz); a frame is taken every quarter of it.
+    const WINDOW_S: f32 = 0.0213;
+    /// Frames each bin is compared with (about 48 ms).
+    const FRAMES: usize = 9;
+    /// How long the detection value's own median is taken over.
+    const MEDIAN_S: f32 = 0.5;
+    /// Where the kick's body and its click are looked for, in Hz. The click
+    /// band starts above the harmonics of a bass note.
+    const BODY_HZ: (f32, f32) = (30.0, 150.0);
+    const CLICK_HZ: (f32, f32) = (2000.0, 8000.0);
+    /// Levels are compressed as ln(1 + gain x level), the loudest bin lately
+    /// being 1. The body is compressed lightly, so a kick landing on a loud
+    /// bass note still counts for more than a quiet note starting from
+    /// silence; the click is compressed hard, so it shows through a busy mix.
+    const BODY_GAIN: f32 = 20.0;
+    const CLICK_GAIN: f32 = 600.0;
+    /// How long the loudest bin lately takes to fade, and the least it can
+    /// be (-60 dBFS), so that near silence is not turned up into music.
+    const LOUDEST_FALL_S: f32 = 10.0;
+    const LOUDEST_FLOOR: f32 = 0.001;
+    /// How far a bin must rise above its median to count towards the click.
+    const CLICK_RISE: f32 = 0.5;
+    /// Hits are sized against the largest lately, which fades over this long.
+    const LARGEST_FALL_S: f32 = 6.0;
+    const LARGEST_FLOOR: f32 = 0.5;
+    /// A hit must stand this far above the usual detection value, and be
+    /// this large a share of the largest lately, at the middle sensitivity.
+    const OVER_MEDIAN: f32 = 2.0;
+    const SHARE_OF_LARGEST: f32 = 0.2;
+    /// A hit goes on growing for this long after it is first heard.
+    const ATTACK_S: f32 = 0.025;
+
+    pub fn new(sample_rate: u32) -> Self {
+        let sr = sample_rate as f32;
+        let n = ((Self::WINDOW_S * sr) as usize).next_power_of_two().max(64);
+        let hop = n / 4;
+        let fft = FftPlanner::<f32>::new().plan_fft_forward(n);
+        // A lopsided window, rising over three quarters of its length and
+        // falling over the last, so the newest sound counts soonest. Scaled so
+        // a full-scale sine reads 1.
+        let rise = n - hop;
+        let window: Vec<f32> = (0..n)
+            .map(|j| {
+                let along = if j < rise { j as f32 / rise as f32 } else { (n - j) as f32 / (n - rise) as f32 };
+                0.5 - 0.5 * (std::f32::consts::PI * along).cos()
+            })
+            .collect();
+        let sum: f32 = window.iter().sum();
+        let bin = |hz: f32| ((hz * n as f32 / sr) as usize).min(n / 2 - 1);
+        let low = bin(Self::BODY_HZ.0) + 1..bin(Self::BODY_HZ.1) + 1;
+        let wide = bin(Self::CLICK_HZ.0).max(low.end)..bin(Self::CLICK_HZ.1).max(low.end + 1);
+        let values = vec![0.0; (Self::MEDIAN_S * sr / hop as f32) as usize];
+        Self {
+            hop,
+            hop_s: hop as f32 / sr,
+            scratch: vec![Complex32::default(); fft.get_inplace_scratch_len()],
+            fft,
+            window: window.iter().map(|w| 2.0 * w / sum).collect(),
+            buf: vec![Complex32::default(); n],
+            recent: vec![0.0; n],
+            pos: 0,
+            waiting: 0,
+            history: vec![0.0; Self::FRAMES * wide.end],
+            loudest: Self::LOUDEST_FLOOR,
+            low,
+            wide,
+            slot: 0,
+            frames: 0,
+            sorted: Vec::with_capacity(values.len()),
+            values,
+            value_slot: 0,
+            largest: Self::LARGEST_FLOOR,
+            armed: true,
+            since_hit_s: f32::MAX,
+            hits: 0,
+        }
+    }
+
+    /// Feed new samples. Returns how hard a kick is landing in them, 0 to 1
+    /// against the hardest lately, or 0 if none is. `sensitivity` runs from
+    /// 0 (only the hardest kicks) to 1 (anything like one); a new hit is not
+    /// counted within `min_interval_s` of the last.
+    pub fn feed(&mut self, samples: &[f32], sensitivity: f32, min_interval_s: f32) -> f32 {
+        let mut strength: f32 = 0.0;
+        for &x in samples {
+            self.recent[self.pos] = x;
+            self.pos = (self.pos + 1) % self.recent.len();
+            self.waiting += 1;
+            if self.waiting == self.hop {
+                self.waiting = 0;
+                strength = strength.max(self.frame(sensitivity, min_interval_s));
+            }
+        }
+        strength
+    }
+
+    /// Take in one frame ending at the newest sample.
+    fn frame(&mut self, sensitivity: f32, min_interval_s: f32) -> f32 {
+        let n = self.recent.len();
+        for (j, (c, w)) in self.buf.iter_mut().zip(&self.window).enumerate() {
+            *c = Complex32::new(self.recent[(self.pos + j) % n] * w, 0.0);
+        }
+        self.fft.process_with_scratch(&mut self.buf, &mut self.scratch);
+
+        let bins = self.wide.end;
+        let used = |b: &usize| self.low.contains(b) || self.wide.contains(b);
+        let peak = (0..bins).filter(used).map(|b| self.buf[b].norm()).fold(0.0, f32::max);
+        self.loudest = (self.loudest * (-self.hop_s / Self::LOUDEST_FALL_S).exp()).max(peak).max(Self::LOUDEST_FLOOR);
+
+        // How far each bin stands above where it has been over the last few
+        // frames: for the body, the most it has been, since a low note
+        // wavers within a window this short; for the click, its median.
+        let full = self.frames >= Self::FRAMES;
+        let (mut body, mut risen) = (0.0, 0usize);
+        let mut past = [0.0f32; Self::FRAMES];
+        for b in (0..bins).filter(used) {
+            let size = self.buf[b].norm();
+            for (f, p) in past.iter_mut().enumerate() {
+                *p = self.history[f * bins + b];
+            }
+            self.history[self.slot * bins + b] = size;
+            if !full {
+                continue;
+            }
+            if self.low.contains(&b) {
+                let level = |size: f32| (Self::BODY_GAIN * size / self.loudest).ln_1p();
+                body += (level(size) - level(past.iter().copied().fold(0.0, f32::max))).max(0.0);
+            } else {
+                let level = |size: f32| (Self::CLICK_GAIN * size / self.loudest).ln_1p();
+                risen += (level(size) - level(median(&mut past)) > Self::CLICK_RISE) as usize;
+            }
+        }
+        self.slot = (self.slot + 1) % Self::FRAMES;
+        self.frames += 1;
+        let value = body * risen as f32 / self.wide.len() as f32;
+
+        // A hit stands well above both the usual value and a share of the largest lately.
+        self.sorted.clear();
+        self.sorted.extend_from_slice(&self.values);
+        let usual = median(&mut self.sorted);
+        let scale = 8f32.powf(0.5 - sensitivity.clamp(0.0, 1.0));
+        let threshold = scale * (Self::OVER_MEDIAN * usual + Self::SHARE_OF_LARGEST * self.largest);
+        self.values[self.value_slot] = value;
+        self.value_slot = (self.value_slot + 1) % self.values.len();
+        self.largest = (self.largest * (-self.hop_s / Self::LARGEST_FALL_S).exp()).max(value).max(Self::LARGEST_FLOOR);
+        self.since_hit_s += self.hop_s;
+
+        if value <= threshold {
+            self.armed = true;
+            return 0.0;
+        }
+        // Fire as soon as the value crosses, without waiting for its peak;
+        // the frames just after may raise the strength as the kick comes in.
+        if self.armed && self.since_hit_s >= min_interval_s {
+            self.armed = false;
+            self.since_hit_s = 0.0;
+            self.hits += 1;
+        }
+        // The square root evens out kicks that are alike to the ear but land
+        // differently against the bass under them.
+        if self.since_hit_s <= Self::ATTACK_S { (value / self.largest).min(1.0).sqrt() } else { 0.0 }
+    }
+}
+
+/// The middle value of a short list, which it reorders.
+fn median(values: &mut [f32]) -> f32 {
+    let mid = values.len() / 2;
+    *values.select_nth_unstable_by(mid, f32::total_cmp).1
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const BEAT_S: f32 = 0.5;
+
+    /// Repeatable noise in -1..1.
+    struct Noise(u32);
+
+    impl Noise {
+        fn next(&mut self) -> f32 {
+            self.0 = self.0.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (self.0 >> 8) as f32 / 8_388_608.0 - 1.0
+        }
+    }
+
+    /// Add a kick at `at_s`: a tone falling from 150 to 50 Hz that dies away
+    /// quickly, with a 3 ms click on the front.
+    fn add_kick(out: &mut [f32], sr: u32, at_s: f32, level: f32) {
+        let start = (at_s * sr as f32) as usize;
+        let mut noise = Noise(start as u32 | 1);
+        let mut phase = 0.0f32;
+        for i in 0..(0.3 * sr as f32) as usize {
+            let Some(o) = out.get_mut(start + i) else { break };
+            let t = i as f32 / sr as f32;
+            phase += std::f32::consts::TAU * (50.0 + 100.0 * (-t / 0.03).exp()) / sr as f32;
+            *o += level * (t / 0.001).min(1.0) * (-t / 0.08).exp() * phase.sin();
+            if t < 0.003 {
+                *o += level * 0.3 * (1.0 - t / 0.003) * noise.next();
+            }
+        }
+    }
+
+    /// Add a burst of noise that dies away over `fade_s`: a hi-hat, or with
+    /// `tone_hz` a snare, which has a pitched body as well.
+    fn add_burst(out: &mut [f32], sr: u32, at_s: f32, level: f32, fade_s: f32, tone_hz: Option<f32>) {
+        let start = (at_s * sr as f32) as usize;
+        let mut noise = Noise(start as u32 | 1);
+        let mut last = 0.0;
+        for i in 0..(6.0 * fade_s * sr as f32) as usize {
+            let Some(o) = out.get_mut(start + i) else { break };
+            let t = i as f32 / sr as f32;
+            let white = noise.next();
+            // The difference between neighbouring samples keeps only the top end.
+            let hiss = 0.5 * (white - last);
+            last = white;
+            let tone = tone_hz.map_or(0.0, |f| (std::f32::consts::TAU * f * t).sin());
+            *o += level * (-t / fade_s).exp() * (hiss + tone);
+        }
+    }
+
+    /// A bass line whose note changes every half beat. `held` runs each note
+    /// into the next; otherwise every note is plucked and dies away.
+    fn bass_line(sr: u32, seconds: f32, level: f32, held: bool) -> Vec<f32> {
+        const NOTES: [f32; 8] = [55.0, 65.41, 49.0, 73.42, 55.0, 82.41, 61.74, 43.65];
+        let note_s = BEAT_S / 2.0;
+        let mut phase = 0.0f32;
+        (0..(seconds * sr as f32) as usize)
+            .map(|i| {
+                let t = i as f32 / sr as f32;
+                let note = (t / note_s) as usize;
+                let into = t - note as f32 * note_s;
+                // Held notes slide to the next pitch over 10 ms.
+                let from = NOTES[(note + NOTES.len() - 1) % NOTES.len()];
+                let glide = if held { (into / 0.01).min(1.0) } else { 1.0 };
+                let f = from + (NOTES[note % NOTES.len()] - from) * glide;
+                phase = (phase + std::f32::consts::TAU * f / sr as f32) % std::f32::consts::TAU;
+                let shape = if held { 1.0 } else { (0.5 - 0.5 * (std::f32::consts::PI * (into / 0.005).min(1.0)).cos()) * (-into / 0.05).exp() };
+                // A fundamental with a few harmonics, like a bass guitar or a soft synth.
+                let tone: f32 = (1..=8).map(|h| (phase * h as f32).sin() * if h == 1 { 1.0 } else { 2.0 / (h * h) as f32 }).sum();
+                level * shape * tone
+            })
+            .collect()
+    }
+
+    /// Kicks on every beat from a quarter of a second in until `until_s`,
+    /// each a little off the grid so they fall differently against the frames.
+    fn kick_times(until_s: f32) -> Vec<f32> {
+        (0..).map(|k| 0.25 + k as f32 * BEAT_S + 0.0013 * (k % 5) as f32).take_while(|t| *t < until_s).collect()
+    }
+
+    fn with_kicks(mut signal: Vec<f32>, sr: u32, kicks: &[f32], level: f32) -> Vec<f32> {
+        for at in kicks {
+            add_kick(&mut signal, sr, *at, level);
+        }
+        signal
+    }
+
+    /// Kicks, a held bass line, hi-hats on every quarter beat (louder off the
+    /// beat), a snare on every other kick, and a steady wash of mid and
+    /// treble under it all, like pads and reverb.
+    fn busy_mix(sr: u32, seconds: f32, kicks: &[f32], snare: f32) -> Vec<f32> {
+        let mut noise = Noise(7);
+        let mut signal = with_kicks(bass_line(sr, seconds, 0.3, true), sr, kicks, 0.6);
+        signal.iter_mut().for_each(|s| *s += 0.03 * noise.next());
+        for step in 0..(seconds / BEAT_S * 4.0) as usize - 1 {
+            let at = 0.25 + step as f32 * BEAT_S / 4.0;
+            add_burst(&mut signal, sr, at, if step % 4 == 2 { 0.2 } else { 0.08 }, 0.012, None);
+            if step % 8 == 4 && snare > 0.0 {
+                add_burst(&mut signal, sr, at, snare, 0.05, Some(190.0));
+            }
+        }
+        signal
+    }
+
+    /// When each hit was reported, in seconds, feeding a little at a time.
+    fn hits(signal: &[f32], sr: u32, min_interval_s: f32) -> Vec<f32> {
+        let mut detector = KickDetector::new(sr);
+        let mut times = Vec::new();
+        let mut at = 0;
+        for chunk in signal.chunks(32) {
+            let before = detector.hits;
+            let strength = detector.feed(chunk, 0.5, min_interval_s);
+            at += chunk.len();
+            if detector.hits > before {
+                assert!(strength > 0.0 && strength <= 1.0);
+                times.push(at as f32 / sr as f32);
+            }
+        }
+        times
+    }
+
+    /// Every kick is heard within 15 ms, and nothing else is.
+    fn assert_only_kicks(heard: &[f32], kicks: &[f32]) {
+        for kick in kicks {
+            assert!(heard.iter().any(|t| (0.0..=0.015).contains(&(t - kick))), "kick at {kick} s missed; heard {heard:?}");
+        }
+        assert_eq!(heard.len(), kicks.len(), "extra hits: heard {heard:?}, kicks {kicks:?}");
+    }
+
+    #[test]
+    fn kicks_over_a_held_bass_line() {
+        for sr in [44_100, 48_000, 96_000] {
+            let kicks = kick_times(7.9);
+            let signal = with_kicks(bass_line(sr, 8.0, 0.3, true), sr, &kicks, 0.6);
+            assert_only_kicks(&hits(&signal, sr, 0.1), &kicks);
+        }
+    }
+
+    #[test]
+    fn kicks_over_a_plucked_bass_line() {
+        let kicks = kick_times(7.9);
+        let signal = with_kicks(bass_line(48_000, 8.0, 0.3, false), 48_000, &kicks, 0.6);
+        assert_only_kicks(&hits(&signal, 48_000, 0.1), &kicks);
+    }
+
+    #[test]
+    fn quiet_music_works_the_same() {
+        let kicks = kick_times(7.9);
+        let signal = with_kicks(bass_line(48_000, 8.0, 0.03, true), 48_000, &kicks, 0.06);
+        assert_only_kicks(&hits(&signal, 48_000, 0.1), &kicks);
+    }
+
+    #[test]
+    fn a_bass_line_alone_is_not_a_kick() {
+        for held in [true, false] {
+            let heard = hits(&bass_line(48_000, 8.0, 0.5, held), 48_000, 0.1);
+            assert!(heard.is_empty(), "held {held}: heard {heard:?}");
+        }
+    }
+
+    #[test]
+    fn hits_stop_when_the_kicks_do() {
+        for held in [true, false] {
+            let kicks = kick_times(4.0);
+            let signal = with_kicks(bass_line(48_000, 14.0, 0.3, held), 48_000, &kicks, 0.6);
+            assert_only_kicks(&hits(&signal, 48_000, 0.1), &kicks);
+        }
+    }
+
+    #[test]
+    fn hats_and_snares_are_not_kicks() {
+        let kicks = kick_times(7.9);
+        assert_only_kicks(&hits(&busy_mix(48_000, 8.0, &kicks, 0.15), 48_000, 0.1), &kicks);
+        // Nor do the hats and the bass when the drums drop out.
+        let kicks = kick_times(4.0);
+        assert_only_kicks(&hits(&busy_mix(48_000, 14.0, &kicks, 0.0), 48_000, 0.1), &kicks);
+    }
+
+    #[test]
+    fn minimum_interval_holds_back_a_second_hit() {
+        let sr = 48_000;
+        let signal = with_kicks(vec![0.0; sr as usize], sr, &[0.3, 0.45], 0.6);
+        assert_eq!(hits(&signal, sr, 0.2).len(), 1);
+        assert_eq!(hits(&signal, sr, 0.1).len(), 2);
+    }
+}

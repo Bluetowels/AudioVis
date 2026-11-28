@@ -6,14 +6,16 @@ $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
 
 $version = (Select-String -Path "$root\visualiser\Cargo.toml" -Pattern '^version\s*=\s*"(.+)"').Matches[0].Groups[1].Value
-$target = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { "$root\visualiser\target" }
 
+Push-Location "$root\visualiser"
+# Ask cargo where it builds to, so CARGO_TARGET_DIR and .cargo\config.toml both count.
+# This is asked even with -NoBuild, because the exe to package is found there.
+$target = [IO.Path]::GetFullPath((cargo metadata --format-version 1 --no-deps | ConvertFrom-Json).target_directory)
 if (-not $NoBuild) {
-    Push-Location "$root\visualiser"
     cargo build --release
-    Pop-Location
-    if ($LASTEXITCODE -ne 0) { throw "cargo build failed" }
+    if ($LASTEXITCODE -ne 0) { Pop-Location; throw "cargo build failed" }
 }
+Pop-Location
 
 $redist = "$PSScriptRoot\redist\vc_redist.x64.exe"
 if (-not (Test-Path $redist)) {

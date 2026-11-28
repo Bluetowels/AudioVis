@@ -54,6 +54,10 @@ pub enum P {
     StarTurn,
     StarTurnHold,
     LyricsActive,
+    KickSensitivity,
+    KickInterval,
+    LyricsFadeOut,
+    LyricsFadeIn,
 }
 
 pub struct Def {
@@ -83,7 +87,7 @@ const fn def(
     Def { id, key, name, unit, min, max, default, log, help }
 }
 
-pub const N_PARAMS: usize = 48;
+pub const N_PARAMS: usize = 52;
 pub const N_PALETTES: usize = 28;
 
 pub const DEFS: [Def; N_PARAMS] = [
@@ -135,6 +139,10 @@ pub const DEFS: [Def; N_PARAMS] = [
     def(P::StarTurn, "star_turn", "Star flight turn", "", 0.0, 1.0, 0.0, false, "Above 0, each bass hit throws the flight through the stars into a turn: the point the stars stream from swings away from the middle, a different way each hit, and the stars slide across before it straightens up again. Higher values turn harder. It follows the same bass as the bass pulse."),
     def(P::StarTurnHold, "star_turn_hold", "Star flight turn hold", "s", 0.0, 4.0, 0.0, false, "How long a turn is held at its fullest before it straightens up. 0 straightens as soon as the bass hit dies away; longer keeps the flight banked over, so with hits coming steadily it swings from one heading to the next without levelling out between."),
     def(P::LyricsActive, "lyrics_active", "Active line strength", "", 0.0, 1.0, 0.5, false, "How much the line being sung stands out from the other lyrics. 0 draws it like the rest. Higher makes it paler, more solid and gives it a glow that follows the bass, and in the crawl dims the lines around it. Where the lyrics time every word, it is the word being sung that stands out. Balance it against Lyrics strength, which sets how much the lyrics show at all."),
+    def(P::KickSensitivity, "kick_sensitivity", "Kick sensitivity", "", 0.0, 1.0, 0.5, false, "With the bass effect following the kick drum: how readily a sound counts as a kick. Lower leaves only the hardest kicks; higher also takes soft kicks, and with them toms, snares with a heavy body and the hardest plucked bass notes. It adjusts itself to how loud the music is, so it should seldom need moving."),
+    def(P::KickInterval, "kick_interval", "Kick min interval", "ms", 30.0, 500.0, 100.0, true, "With the bass effect following the kick drum: the shortest time between one hit and the next. Raise it if a single kick fires twice or fast rolls are too busy; lower it to follow double kicks."),
+    def(P::LyricsFadeOut, "lyrics_fade_out", "Lyrics fade out", "s", 0.2, 10.0, 2.0, true, "How slowly a line fades away once it has been sung, so the words are not left on screen through a stretch of music with no singing. A line is over when the next one starts, or where the lyrics mark a break; with a long wait after it, it is taken to last about as long as its words take to sing. Lines that follow straight on from one another are not affected."),
+    def(P::LyricsFadeIn, "lyrics_fade_in", "Lyrics fade in", "ms", 20.0, 1000.0, 150.0, true, "How quickly a line comes in. It starts this long before the line is sung and is fully shown as the singing starts, so after a break the words are back just in time."),
 ];
 
 pub fn def_of(id: P) -> &'static Def {
@@ -284,6 +292,31 @@ impl BassStyle {
     }
 }
 
+/// What sets the bass effect off.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
+pub enum BassTrigger {
+    /// How loud everything below the bass cutoff is: kick drums, bass notes and all.
+    #[default]
+    Bass,
+    /// Kick drums only, picked out from the rest of the bass.
+    Kick,
+}
+
+impl BassTrigger {
+    pub const ALL: [BassTrigger; 2] = [BassTrigger::Bass, BassTrigger::Kick];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            BassTrigger::Bass => "Bass",
+            BassTrigger::Kick => "Kick",
+        }
+    }
+
+    pub fn next(self) -> Self {
+        Self::ALL[(self as usize + 1) % Self::ALL.len()]
+    }
+}
+
 /// How frequency is laid out on screen.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
 pub enum Shape {
@@ -336,6 +369,7 @@ pub struct Params {
     /// Bass hits brighten the whole picture, as well as driving the pulse from the middle.
     pub bass_flare: bool,
     pub bass_style: BassStyle,
+    pub bass_trigger: BassTrigger,
     /// Colour of the circle view's bass pulse; `None` uses the palette's own contrast colour.
     pub bass_colour: Option<[f32; 3]>,
     /// Colour for out-of-step (surround) sound in stereo; `None` uses the palette's own.
@@ -369,6 +403,7 @@ impl Default for Params {
             reverse_palette: false,
             bass_flare: false,
             bass_style: BassStyle::Pulse,
+            bass_trigger: BassTrigger::Bass,
             bass_colour: None,
             surround_colour: Some([1.0, 0.0, 0.0]),
             lyrics_preview: true,
@@ -513,6 +548,7 @@ impl Params {
             reverse_palette: self.reverse_palette,
             bass_flare: self.bass_flare,
             bass_style: self.bass_style,
+            bass_trigger: self.bass_trigger,
             bass_colour: self.bass_colour,
             surround_colour: self.surround_colour,
             lyrics_preview: self.lyrics_preview,
@@ -537,6 +573,7 @@ impl Params {
             reverse_palette: saved.reverse_palette,
             bass_flare: saved.bass_flare,
             bass_style: saved.bass_style,
+            bass_trigger: saved.bass_trigger,
             bass_colour: saved.bass_colour,
             surround_colour: saved.surround_colour,
             lyrics_preview: saved.lyrics_preview,
@@ -585,6 +622,8 @@ pub struct SavedParams {
     pub bass_flare: bool,
     #[serde(default)]
     pub bass_style: BassStyle,
+    #[serde(default)]
+    pub bass_trigger: BassTrigger,
     #[serde(default)]
     pub bass_colour: Option<[f32; 3]>,
     #[serde(default)]
