@@ -50,6 +50,12 @@ impl Cycle {
         self.morph = None;
     }
 
+    /// Seconds to hold each preset. With no morph time as well, at least a
+    /// second, so a new preset is not picked and read from disk every frame.
+    pub fn hold(&self) -> f32 {
+        if self.settings.morph < 0.05 { self.settings.hold.max(1.0) } else { self.settings.hold }
+    }
+
     /// How far through the morph, 0..1, eased so it starts and ends gently.
     pub fn progress(&self) -> f32 {
         let t = if self.settings.morph < 0.05 { 1.0 } else { (self.clock / self.settings.morph).clamp(0.0, 1.0) };
@@ -92,6 +98,14 @@ mod tests {
         assert_eq!(c.next(&names(), "A").as_deref(), Some("B"));
         assert_eq!(c.next(&names(), "C").as_deref(), Some("A"));
         assert_eq!(c.next(&names(), "unsaved").as_deref(), Some("A"));
+    }
+
+    #[test]
+    fn no_hold_and_no_morph_still_waits_a_second() {
+        let c = Cycle::new(CycleSettings { hold: 0.0, morph: 0.0, ..Default::default() });
+        assert_eq!(c.hold(), 1.0);
+        let c = Cycle::new(CycleSettings { hold: 0.0, morph: 5.0, ..Default::default() });
+        assert_eq!(c.hold(), 0.0);
     }
 
     #[test]
