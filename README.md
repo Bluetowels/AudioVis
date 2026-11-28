@@ -11,7 +11,7 @@ Every pixel stands for a pair of frequencies, and its colour shows how loud thos
 - **Two views:**
   - **Cross**: x and y are both frequency, and a pixel lights when both of its frequencies are sounding. It can be mirrored into four quadrants and flipped on either axis.
   - **Circle**: frequency runs outwards as rings, with an optional angular pattern.
-- **Bass effect.** A fast envelope (23 ms) of everything below the bass cutoff drives a pulse from the centre or a fill of the dark areas, and optionally a whole-picture flare.
+- **Bass effect.** A fast envelope (23 ms) of everything below the bass cutoff drives a pulse from the centre or a fill of the dark areas, and optionally a whole-picture flare. It can follow the kick drum alone instead, leaving out bass notes however loud.
 - **Note controls.** Low notes can be sharpened to thin lines so a bass line is easy to follow, and the balance between speed and pitch detail is adjustable.
 - **Stereo (optional).** Each sound can lean towards the side it's panned to. Wide, out-of-phase sound can be drawn in its own "surround" colour.
 - **Experimental 3D.** Tilt the camera so loudness stands up as height, with orbit, a camera that flies around or into the picture, and a storm of raindrops.
@@ -36,6 +36,12 @@ Each bin is measured over a stretch of audio suited to its own pitch, long for l
 
 Even capped, the bass bins of the spectrum are the slowest part of the picture, and a kick drum drawn 200 ms late looks wrong. So the bass effect doesn't use the spectrum at all. The waveform itself goes through a steep low-pass filter (fourth-order Butterworth) at the bass cutoff, and the loudness of what comes out is measured over the last 23 ms. The pulse from the centre follows that.
 
+### The kick drum alone
+
+That measure follows anything low and loud, so a held bass guitar note or a sub bass keeps the effect lit and how well it works depends on the track. Set to follow the kick, the bass effect listens for the two things a kick has together and a bass note lacks. One is the low end (30 to 150 Hz) jumping above the most it has been over the last 50 ms; a note that is being held stays where it was and counts for nothing. The other is the top of the spectrum (2 to 8 kHz) jumping in the same instant, which is the click of the beater; the start of a bass note has little up there. The two are multiplied, and a hit is called as soon as the result stands clear of what it usually is and is a fair share of the largest hit of the last few seconds. Everything is measured against how loud the music has been lately, so quiet and loud tracks behave alike. Nothing is predicted from the tempo: when the drums drop out, the effect stops with them. A hit is reported about 5 to 10 ms after the kick starts.
+
+It hears a kick by its first few milliseconds, and in that time a tom or a snare with a heavy body looks much the same, only weaker. Those can set off small hits, most of all when no kick is playing; Kick sensitivity sets where the line falls.
+
 ### Thin lines from smeared notes
 
 A single note lights several neighbouring bins, and many more in the bass where the measurement has been shortened. The centre of that bump is still the note. Note sharpening finds each peak, fits a curve through it and its two neighbours to place the centre between bins, and redraws the bump as a line about one bin wide. Peaks that are only the skirt of a much louder neighbour are left out.
@@ -59,6 +65,7 @@ In 3D, the picture is first drawn into a square map and its brightness becomes h
 
 - **Transform** (`src/analysis.rs`). Bins are grouped by the power-of-two FFT size that holds their window, and each group runs one FFT per frame ([rustfft](https://crates.io/crates/rustfft)). A bin's value is the product of that spectrum with a short precomputed kernel: the FFT of a Hann-windowed complex tone at the bin's frequency, right-aligned in the frame so its window ends at the newest sample. Only the few kernel points around the bin are kept.
 - **Bass meter** (`src/analysis.rs`). Two second-order low-pass stages (Q 0.541 and 1.307) make the fourth-order Butterworth; a running sum of squares over 23.2 ms gives the level.
+- **Kick detector** (`src/analysis.rs`). A 21 ms spectrum every 5 ms (1024 and 256 samples at 48 kHz), through a lopsided window that rises over three quarters of its length and falls over the last, so new sound counts soonest. Levels are compressed as ln(1 + gain x level) against the loudest bin of the last ten seconds or so. The body is the rise of each bin from 30 to 150 Hz over its largest value in the previous nine frames; the click is the share of bins from 2 to 8 kHz that rose well clear of their median over the same frames. Their product is compared with twice its own median over half a second plus a fifth of its largest value lately, scaled by Kick sensitivity.
 - **Sharpening** (`src/analysis.rs`). A peak is the highest bin within its own main lobe and within about 18 dB of the strongest bin nearby. Its position comes from a parabola through three points, and it is redrawn as a Gaussian with a sigma of 0.8 bins.
 - **Rendering** (`src/render.rs`, `src/shader.wgsl`). Shaders are written in WGSL and run through [wgpu](https://wgpu.rs), natively on Vulkan (Windows) or Metal (macOS). The data texture also carries, for each bin, the loudest level within 2, 4, 8 ... 512 bins. The 3D view uses those rows to know how high the surface can be along a stretch of ground, so it can step across empty space without missing a thin wall.
 - **Interface.** The panel is [egui](https://www.egui.rs) through eframe; audio capture is [cpal](https://crates.io/crates/cpal); MIDI is [midir](https://crates.io/crates/midir).
@@ -204,6 +211,7 @@ Rest the pointer on any setting to see a description of what it does; the "Descr
 | `--stereo` | Start with stereo on |
 | `--circle` | Start in the circle view |
 | `--underlay` | Start with the bass drawn as a fill of the dark areas |
+| `--kick` | Start with the bass effect following the kick drum only |
 | `--controller` | Start with the picture of the controller showing |
 | `--fps` | Start with the FPS counter and graph showing (first run or self-test only) |
 | `--hdr` | Ask for HDR output on this run (Windows only) |
@@ -249,10 +257,13 @@ Defaults are what a first run or "Reset everything to defaults" gives.
 | Setting | Default | Range | What it does |
 |---|---|---|---|
 | Bass boost | on | | Bass hits drive an extra effect |
+| Follows | Bass | or Kick | Bass: everything below the cutoff drives the effect. Kick: kick drums only, however loud the bass line |
 | Bass boost amount | 0.5 | 0 to 2 | Strength; above 1, big hits flood the frame |
-| Bass cutoff | 150 Hz | 40 to 400 | Sound below this drives the effect |
+| Bass cutoff | 150 Hz | 40 to 400 | Following the bass: sound below this drives the effect |
 | Bass release | 60 ms | 10 to 500 | How long the effect takes to die away |
 | Bass glow | 0.3 | 0 to 1 | How far the pulse spreads, or how dim an area can be and still fill |
+| Kick sensitivity | 0.5 | 0 to 1 | Following the kick: lower leaves only the hardest kicks, higher also takes soft kicks, toms and heavy snares |
+| Kick min interval | 100 ms | 30 to 500 | Following the kick: the shortest time between one hit and the next |
 | Style | Pulse from the middle | or Fill dark areas | A glowing disc over the picture, or colour underneath it |
 | Bass also flares the whole frame | off | | Bass hits also brighten the whole picture |
 | Custom bass colour | off | | Off uses a colour chosen to contrast with the palette |
@@ -407,6 +418,7 @@ The app connects to the first MIDI input whose name contains "nanoKONTROL2". On 
 
 - **S buttons 1 to 8:** flip x, flip y, mirror mode, stereo, auto-gain, bass boost, reverse palette, show or hide the panel
 - **R button 1:** switch between cross and circle
+- **R button 6:** switch the bass effect between following all the bass and only the kick drum (lit when it is the kick)
 - **Track arrows:** previous and next palette
 - **Marker buttons:** SET turns lyrics on or off; < and > move the lyrics sync offset 10 ms earlier or later
 - **PLAY:** flies the playing track's cover and title in from the distance
