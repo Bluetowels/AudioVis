@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Bass effect can follow the kick drum alone, all systems.** "Follows: Kick" in the Bass boost section picks kick drums out from the rest of the bass, so a held bass note or a sub bass no longer keeps the effect lit, and it stops at once when the drums drop out. Two new sliders, Kick sensitivity and Kick min interval; `--kick` starts in this mode; R button 6 on the controller switches. "Bass", the default, is as before.
+
 ## 0.4.1 (2026-10-10)
 
 An Android release; the Windows and macOS apps are the same as 0.4.0 apart from the version number.
