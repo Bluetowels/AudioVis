@@ -964,7 +964,7 @@ impl App {
         self.describe(&r, "How long the morph from one preset to the next takes. Sliders and colours travel there smoothly; switches and choices change half way, and a change of layout (such as cross to circle, or mirroring) dims the picture briefly as it switches. 0 jumps straight to the next.");
         let status = match &self.cycle.morph {
             Some(morph) => format!("Morphing into {} ({:.0}%)", morph.name, 100.0 * self.cycle.clock / self.cycle.settings.morph.max(0.05)),
-            None => format!("Next morph in {:.0} s", (self.cycle.settings.hold - self.cycle.clock).max(0.0)),
+            None => format!("Next morph in {:.0} s", (self.cycle.hold() - self.cycle.clock).max(0.0)),
         };
         ui.small(status);
     }
@@ -990,7 +990,7 @@ impl App {
         }
         self.cycle.clock += dt;
         if self.cycle.morph.is_none() {
-            if self.cycle.clock < self.cycle.settings.hold {
+            if self.cycle.clock < self.cycle.hold() {
                 return;
             }
             let names = self.presets.clone();
