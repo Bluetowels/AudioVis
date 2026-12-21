@@ -14,6 +14,7 @@ mod midi;
 #[cfg_attr(not(any(windows, target_os = "android")), allow(dead_code))]
 mod nowplaying;
 mod params;
+mod remote;
 mod render;
 mod surface;
 
@@ -80,6 +81,15 @@ struct Settings {
     /// Running through the presets by itself.
     #[serde(default)]
     cycle: cycle::CycleSettings,
+    /// Let a phone on the same network control the app through its browser.
+    #[serde(default)]
+    remote: bool,
+    #[serde(default = "remote_port")]
+    remote_port: u16,
+}
+
+fn remote_port() -> u16 {
+    remote::DEFAULT_PORT
 }
 
 #[cfg(windows)]
@@ -203,6 +213,8 @@ struct Options {
     /// instead of looking up what is playing.
     lyrics_file: Option<PathBuf>,
     midi_port: String,
+    /// Start the phone remote on this run, whatever the saved setting.
+    remote: bool,
     /// Take a screenshot to this path after `seconds`, print timings and exit.
     selftest: Option<PathBuf>,
     seconds: f32,
@@ -236,6 +248,7 @@ impl Default for Options {
             material: None,
             lyrics_file: None,
             midi_port: MIDI_PORT.into(),
+            remote: false,
             selftest: None,
             seconds: 3.0,
         }
@@ -300,6 +313,7 @@ fn parse_options() -> Options {
             "--fullscreen" => o.fullscreen = true,
             "--hide-panel" => o.show_panel = false,
             "--midi-port" => o.midi_port = args.next().unwrap_or_default(),
+            "--remote" => o.remote = true,
             "--selftest" => o.selftest = args.next().map(PathBuf::from),
             "--seconds" => o.seconds = args.next().and_then(|s| s.parse().ok()).unwrap_or(3.0),
             other => eprintln!("ignoring unknown option {other}"),
@@ -623,6 +637,13 @@ struct App {
     shot_requested: bool,
     /// Frame times in ms over the last three seconds of a self-test.
     recent: Vec<f32>,
+    /// The phone remote, while it is on, and why it could not start if it failed.
+    remote: Option<remote::Remote>,
+    remote_on: bool,
+    remote_port: u16,
+    remote_error: Option<String>,
+    /// The address shown in the panel and its QR code.
+    remote_qr: Option<(String, Vec<Vec<bool>>)>,
     /// How far across the picture a finger has swiped so far, in points.
     #[cfg(target_os = "android")]
     swipe: f32,
@@ -660,6 +681,8 @@ impl App {
         let lyrics = options.lyrics || (options.selftest.is_none() && saved.as_ref().is_some_and(|s| s.lyrics));
         let lyrics_offsets = saved.as_ref().filter(|_| options.selftest.is_none()).map(|s| s.lyrics_offsets.clone()).unwrap_or_default();
         let cycle_settings = saved.as_ref().filter(|_| options.selftest.is_none()).map(|s| s.cycle).unwrap_or_default();
+        let remote_on = options.remote || (options.selftest.is_none() && saved.as_ref().is_some_and(|s| s.remote));
+        let remote_port = saved.as_ref().map(|s| s.remote_port).unwrap_or(remote::DEFAULT_PORT);
         let lyrics_file = options.lyrics_file.as_deref().and_then(lyrics::sidecar).map(Into::into);
         let (mut params, mut bindings, saved_source, show_hints, show_fps, show_fps_graph, collapsed) = match saved {
             // A self-test always runs on defaults so results are comparable.
@@ -702,7 +725,7 @@ impl App {
         let look = palette_look(&params);
         let fly_title_now = options.fly_title_now;
         crawl_font(&cc.egui_ctx);
-        Self {
+        let mut app = Self {
             show_panel: options.show_panel,
             fullscreen: options.fullscreen,
             controller: Controller::open(&options.midi_port),
@@ -792,6 +815,11 @@ impl App {
             adapter,
             shot_requested: false,
             recent: Vec::new(),
+            remote: None,
+            remote_on: false,
+            remote_port,
+            remote_error: None,
+            remote_qr: None,
             #[cfg(target_os = "android")]
             swipe: 0.0,
             #[cfg(target_os = "android")]
@@ -800,6 +828,141 @@ impl App {
             picked_lyrics: None,
             #[cfg(target_os = "android")]
             surface_retries: 0,
+        };
+        app.set_remote(remote_on);
+        app
+    }
+
+    /// Start or stop the phone remote.
+    fn set_remote(&mut self, on: bool) {
+        self.remote_on = on;
+        (self.remote, self.remote_error, self.remote_qr) = (None, None, None);
+        if on {
+            match remote::Remote::start(self.remote_port) {
+                Ok(r) => self.remote = Some(r),
+                Err(e) => self.remote_error = Some(e),
+            }
+        }
+    }
+
+    /// Do what phones have asked for since the last frame.
+    fn remote_commands(&mut self) {
+        let Some(commands) = self.remote.as_ref().map(|r| r.commands()) else { return };
+        for command in commands {
+            match command {
+                remote::Command::Patch(patch) => match self.params.apply_patch(&patch) {
+                    Ok(moved) => {
+                        for id in moved {
+                            self.controller.release(&self.bindings, id);
+                        }
+                    }
+                    Err(e) => eprintln!("remote: could not apply {patch}: {e}"),
+                },
+                remote::Command::Action(action) => {
+                    action.perform(&mut self.params, &mut self.show_panel, &mut self.show_surface, &mut self.lyrics, &mut self.card_fly_asked)
+                }
+                remote::Command::Preset(name) => self.load_preset(&name),
+                remote::Command::Lyrics(on) => self.lyrics = on,
+                remote::Command::Cycle(on) => self.cycle.settings.on = on,
+                remote::Command::Panel(on) => self.show_panel = on,
+            }
+        }
+    }
+
+    /// Tell connected phones the settings, when they change, and what the picture is showing.
+    fn remote_publish(&mut self, gain: f32, glow: f32) {
+        let pulse = self.pulse();
+        let Some(remote) = &mut self.remote else { return };
+        if remote.wants_state() {
+            let playing = self.playing.as_ref().map(|now| format!("{} - {}", now.track.title, now.track.artist));
+            let state = serde_json::json!({
+                "type": "state",
+                "params": self.params.to_saved(),
+                "lyrics": self.lyrics,
+                "cycle": self.cycle.settings.on,
+                "panel": self.show_panel,
+                "preset": self.preset_name,
+                "presets": self.presets,
+                "reference_db": self.reference_db.round(),
+                "playing": playing,
+            });
+            remote.publish_state(state.to_string());
+        }
+        if remote.wants_levels() {
+            let p = &self.params;
+            let mut stops: Vec<[f32; 3]> = self.look.stops.iter().take(params::MAX_STOPS).copied().collect();
+            if p.reverse_palette {
+                stops.reverse();
+            }
+            let frame = remote::levels_frame(&remote::Levels {
+                across: &self.shown[0],
+                up: &self.shown[1],
+                gain,
+                glow,
+                pulse,
+                aspect: self.aspect,
+                fps: 1000.0 / self.frame_ms.max(0.1),
+                stops: &stops,
+                accent: p.bass_colour.unwrap_or(self.look.accent),
+                surround: p.surround_colour.unwrap_or(self.look.surround),
+            });
+            remote.publish_levels(frame);
+        }
+    }
+
+    /// The panel's section for the phone remote.
+    fn remote_controls(&mut self, ui: &mut egui::Ui) {
+        let mut on = self.remote_on;
+        let r = ui.checkbox(&mut on, "Control from a phone");
+        self.describe(&r, "Runs a small web server on this computer. Open the address below in the browser of a phone on the same Wi-Fi (or scan the code) to change every setting from there and watch a small copy of the picture. Anyone on the same network can open it, so turn it off on a network you do not trust. The first time, Windows asks whether to let the app through its firewall: allow it on private networks.");
+        if on != self.remote_on {
+            self.set_remote(on);
+        }
+        ui.horizontal(|ui| {
+            ui.label("Port");
+            let mut port = self.remote_port;
+            let r = ui.add(egui::DragValue::new(&mut port).range(1024..=65535));
+            self.describe(&r, "The network port the remote listens on. Change it only if another program already uses this one.");
+            if port != self.remote_port {
+                self.remote_port = port;
+                if self.remote_on {
+                    self.set_remote(true);
+                }
+            }
+        });
+        if let Some(e) = &self.remote_error {
+            ui.colored_label(egui::Color32::LIGHT_RED, e);
+        }
+        let Some(remote) = &self.remote else { return };
+        let clients = remote.clients();
+        let Some(url) = remote.url() else {
+            ui.small("This computer does not seem to be on a network.");
+            return;
+        };
+        if self.remote_qr.as_ref().is_none_or(|(shown, _)| *shown != url) {
+            self.remote_qr = remote::qr(&url).map(|code| (url.clone(), code));
+        }
+        ui.label(egui::RichText::new(&url).monospace().strong());
+        ui.small(match clients {
+            0 => "No phone connected".to_string(),
+            1 => "1 phone connected".to_string(),
+            n => format!("{n} phones connected"),
+        });
+        if let Some((_, code)) = &self.remote_qr {
+            // Black on white with a quiet margin, as phone cameras expect.
+            let module = 4.0;
+            let side = (code.len() as f32 + 8.0) * module;
+            let (rect, _) = ui.allocate_exact_size(egui::vec2(side, side), egui::Sense::hover());
+            let painter = ui.painter();
+            painter.rect_filled(rect, 0.0, egui::Color32::WHITE);
+            for (y, row) in code.iter().enumerate() {
+                for (x, dark) in row.iter().enumerate() {
+                    if *dark {
+                        let min = rect.min + egui::vec2((x as f32 + 4.0) * module, (y as f32 + 4.0) * module);
+                        painter.rect_filled(egui::Rect::from_min_size(min, egui::vec2(module, module)), 0.0, egui::Color32::BLACK);
+                    }
+                }
+            }
         }
     }
 
@@ -825,6 +988,8 @@ impl App {
             track_card: self.track_card,
             track_card_fly: self.track_card_fly,
             cycle: self.cycle.settings,
+            remote: self.remote_on,
+            remote_port: self.remote_port,
         };
         serde_json::to_string_pretty(&settings).ok()
     }
@@ -2693,6 +2858,11 @@ impl App {
                 self.controller.release_all();
             }
             }
+            ui.separator();
+
+            if self.section(ui, "Phone remote") {
+            self.remote_controls(ui);
+            }
         });
     }
 }
@@ -2980,6 +3150,7 @@ impl eframe::App for App {
             &mut self.lyrics,
             &mut self.card_fly_asked,
         );
+        self.remote_commands();
         self.update_cycle(dt);
         self.params.glide(dt);
         // The panel is drawn at the picture's base brightness.
@@ -2991,6 +3162,7 @@ impl eframe::App for App {
         self.update_playing();
         self.update_look(dt);
         let (gain, glow) = self.analyse(dt);
+        self.remote_publish(gain, glow);
         self.update_camera(dt, gain, glow);
         // The flight through the stars: a bass hit surges it forward or holds
         // it back. Kept small so it stays exact, and never quite 0 while flying.
