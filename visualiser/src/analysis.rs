@@ -84,12 +84,19 @@ impl Vqt {
             }
             groups[group].fft.process(&mut k);
 
-            // Keep only the part of the kernel's spectrum around the bin.
+            // Keep only the part of the kernel's spectrum around the bin. At a
+            // low sample rate (16 kHz from some Bluetooth headsets) the top bins
+            // lie above the highest frequency the audio can hold; they get an
+            // empty kernel and read as silence.
             let centre = f * n as f64 / sr;
             let margin = 4.0 * n as f64 / len as f64 + 2.0;
-            let first = (centre - margin).floor().max(0.0) as usize;
+            let first = ((centre - margin).floor().max(0.0) as usize).min(n / 2 + 1);
             let last = ((centre + margin).ceil() as usize).min(n / 2);
-            let kernel = k[first..=last].iter().map(|c| c.conj() / n as f32).collect();
+            let kernel = if f < sr / 2.0 && first <= last {
+                k[first..=last].iter().map(|c| c.conj() / n as f32).collect()
+            } else {
+                Vec::new()
+            };
             bins.push(Bin { group, first, kernel });
         }
 
@@ -662,6 +669,39 @@ mod tests {
         // Nor do the hats and the bass when the drums drop out.
         let kicks = kick_times(4.0);
         assert_only_kicks(&hits(&busy_mix(48_000, 14.0, &kicks, 0.0), 48_000, 0.1), &kicks);
+    }
+
+    /// Some Bluetooth headsets run at 16 kHz (or lower), where the top bins
+    /// lie above the highest frequency the audio can hold. Those read as
+    /// silence and the rest still find their tones.
+    #[test]
+    fn low_sample_rates_work() {
+        for sr in [8_000, 11_025, 16_000, 22_050, 24_000] {
+            for detail in [0.25, 1.0] {
+                let mut vqt = Vqt::new(sr, 0.2, detail);
+                let tone_hz = 440.0;
+                let samples: Vec<f32> =
+                    (0..vqt.max_n).map(|i| (std::f32::consts::TAU * tone_hz * i as f32 / sr as f32).sin()).collect();
+                let mut db = vec![0.0; N_BINS];
+                vqt.analyse(&samples, &mut db);
+                assert!(db.iter().all(|d| d.is_finite()), "{sr} Hz: {db:?}");
+                let loudest = (0..N_BINS).max_by(|a, b| db[*a].total_cmp(&db[*b])).unwrap();
+                let a4 = 4 * BINS_PER_OCTAVE; // 440 Hz is four octaves above A0.
+                assert!(loudest.abs_diff(a4) <= 1, "{sr} Hz: loudest bin {loudest}, expected {a4}");
+                assert!(db[a4] > -1.0, "{sr} Hz: {} dB at the tone", db[a4]);
+                let nyquist_bin = ((sr as f32 / 2.0 / F_MIN).log2() * BINS_PER_OCTAVE as f32).ceil() as usize;
+                assert!(db[nyquist_bin.min(N_BINS)..].iter().all(|d| *d == SILENCE_DB), "{sr} Hz: bins above the top aren't silent");
+            }
+        }
+        // Kicks are still found at 16 kHz, a few milliseconds later than at
+        // 48 kHz because the detector's window is relatively longer there.
+        let kicks = kick_times(7.9);
+        let signal = with_kicks(bass_line(16_000, 8.0, 0.3, true), 16_000, &kicks, 0.6);
+        let heard = hits(&signal, 16_000, 0.1);
+        for kick in &kicks {
+            assert!(heard.iter().any(|t| (0.0..=0.025).contains(&(t - kick))), "kick at {kick} s missed; heard {heard:?}");
+        }
+        assert_eq!(heard.len(), kicks.len(), "extra hits: heard {heard:?}, kicks {kicks:?}");
     }
 
     #[test]
