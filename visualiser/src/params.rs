@@ -379,6 +379,8 @@ pub struct Params {
     pub lyrics_place: LyricsPlace,
     /// Crawl: make every row the full width of the block.
     pub lyrics_justify: bool,
+    /// Circle in 3D: letters stand up facing the camera instead of lying flat on the ground.
+    pub lyrics_upright: bool,
     /// Take the colours from the cover of the track that is playing.
     pub palette_from_cover: bool,
     pub backdrop: Backdrop,
@@ -409,6 +411,7 @@ impl Default for Params {
             lyrics_preview: true,
             lyrics_place: LyricsPlace::Bottom,
             lyrics_justify: false,
+            lyrics_upright: true,
             palette_from_cover: false,
             backdrop: Backdrop::Off,
             stars: false,
@@ -554,6 +557,7 @@ impl Params {
             lyrics_preview: self.lyrics_preview,
             lyrics_place: self.lyrics_place,
             lyrics_justify: self.lyrics_justify,
+            lyrics_upright: self.lyrics_upright,
             palette_from_cover: self.palette_from_cover,
             backdrop: self.backdrop,
             stars: self.stars,
@@ -579,6 +583,7 @@ impl Params {
             lyrics_preview: saved.lyrics_preview,
             lyrics_place: saved.lyrics_place,
             lyrics_justify: saved.lyrics_justify,
+            lyrics_upright: saved.lyrics_upright,
             palette_from_cover: saved.palette_from_cover,
             backdrop: saved.backdrop,
             stars: saved.stars,
@@ -634,6 +639,8 @@ pub struct SavedParams {
     pub lyrics_place: LyricsPlace,
     #[serde(default)]
     pub lyrics_justify: bool,
+    #[serde(default = "yes")]
+    pub lyrics_upright: bool,
     #[serde(default)]
     pub palette_from_cover: bool,
     #[serde(default)]

@@ -1929,19 +1929,47 @@ impl App {
         let far = if away > 1e-3 { [forward[0] / away, forward[1] / away] } else { [0.0, 1.0] };
         let spread = 0.5 / 1.3;
         let aspect = picture.width() / picture.height().max(1.0);
-        let on_picture = |angle: f32, r: f32| -> Option<egui::Pos2> {
+        // Where a point on the ground is on screen, and how far in front of
+        // the camera it is.
+        let project = |angle: f32, r: f32| -> Option<(egui::Pos2, f32)> {
             let (sin, cos) = angle.sin_cos();
-            if !relief {
-                return Some(centre + egui::vec2(sin, -cos) * r);
-            }
             let r = r / picture.height();
             let from_eye = sub([r * (far[0] * cos + far[1] * sin), r * (far[1] * cos - far[0] * sin), 0.0], eye);
             let depth = dot(from_eye, forward);
             (depth > 0.05).then(|| {
                 let x = dot(from_eye, right) / (depth * aspect * spread);
                 let y = dot(from_eye, up) / (depth * spread);
-                centre + egui::vec2(x * picture.width(), -y * picture.height()) * 0.5
+                (centre + egui::vec2(x * picture.width(), -y * picture.height()) * 0.5, depth)
             })
+        };
+        let on_picture = |angle: f32, r: f32| -> Option<egui::Pos2> {
+            if !relief {
+                let (sin, cos) = angle.sin_cos();
+                return Some(centre + egui::vec2(sin, -cos) * r);
+            }
+            project(angle, r).map(|(at, _)| at)
+        };
+        // Standing up, each letter keeps its own shape: only its middle is
+        // put on the ground, it is sized by how far away that is, and it
+        // leans with the circle as it is seen on screen, so a steep tilt no
+        // longer squashes it into a sliver. Flat, every corner lies on the ground.
+        let upright = relief && p.lyrics_upright;
+        let min_scale = 8.0 / size.max(1.0);
+        let stand = |angle: f32, r: f32, offset: egui::Vec2| -> Option<egui::Pos2> {
+            let (at, depth) = project(angle, r)?;
+            // A unit of the flat picture is one pixel at the camera's usual
+            // distance; nearer is bigger and further smaller.
+            let scale = (1.3 / depth).clamp(min_scale, 1.8);
+            let step = 0.02;
+            let lean = match (project(angle - step, r), project(angle + step, r)) {
+                (Some((a, _)), Some((b, _))) if (b - a).length() > 1e-3 => (b - a).normalized(),
+                _ => egui::vec2(1.0, 0.0),
+            };
+            // The circle runs clockwise past the top, so seen from behind its
+            // far side it can run right to left; letters always read left to right.
+            let lean = if lean.x < 0.0 { -lean } else { lean };
+            let across = lean * offset.x + egui::vec2(-lean.y, lean.x) * offset.y;
+            Some(at + across * scale)
         };
 
         // A line is laid out straight, then every corner of every letter is
@@ -1964,7 +1992,13 @@ impl App {
                 size,
                 dim,
                 None,
-                &|_, at| on_picture((x + at.x) / radius, radius + tall - at.y),
+                &|middle, at| {
+                    if upright {
+                        stand((x + middle.x) / radius, radius + tall - middle.y, at - middle)
+                    } else {
+                        on_picture((x + at.x) / radius, radius + tall - at.y)
+                    }
+                },
                 &|at| 1.0 - smooth((((x + at.x) / radius).abs().to_degrees() - FADE.0) / (FADE.1 - FADE.0)),
             );
         };
@@ -2628,6 +2662,10 @@ impl App {
                         self.describe(&r, "Where the lyrics go. Top, Middle and Bottom show the line being sung across the picture, with the line before fading out above it and the line to come below. Circle runs them round the far side of a circle about the middle of the picture, scrolling past the top as they are sung; in 3D they lie on the picture and tilt and turn with it. Crawl lays them back in yellow like the opening titles of a space film: they come in at the bottom and roll away up the picture into the distance.");
                     }
                 });
+                if self.params.lyrics_place == LyricsPlace::Circle {
+                    let r = ui.checkbox(&mut self.params.lyrics_upright, "Letters stand up in 3D");
+                    self.describe(&r, "In 3D, each letter of the circle stands up facing the camera, sized by how far away it is, so the words stay solid and readable at steep tilts. Off, the letters lie flat on the picture and tilt with it, which looks more like part of the surface but squashes them thin when the camera is low. No effect when the view is flat.");
+                }
                 if self.params.lyrics_place == LyricsPlace::Crawl {
                     let r = ui.checkbox(&mut self.params.lyrics_justify, "Justify the crawl");
                     self.describe(&r, "Make every row of the crawl the same width, as the text of a film's opening crawl is. Each line is made larger or smaller to fill the width, a long one is broken into even rows, and what is left is taken up between the words and letters. A very short line is only stretched so far, and then sits in the middle.");
