@@ -93,6 +93,26 @@ impl Action {
     }
 }
 
+impl Action {
+    /// Do it: from a controller button, or a button on the phone remote.
+    pub fn perform(self, params: &mut Params, show_panel: &mut bool, show_surface: &mut bool, lyrics: &mut bool, fly_title: &mut bool) {
+        match self {
+            Action::Toggle(t) => params.toggle(t),
+            Action::MirrorNext => params.mirror = params.mirror.next(),
+            Action::ShapeNext => params.shape = params.shape.next(),
+            Action::TriggerNext => params.bass_trigger = params.bass_trigger.next(),
+            Action::PaletteNext => params.step_palette(1),
+            Action::PalettePrevious => params.step_palette(-1),
+            Action::TogglePanel => *show_panel = !*show_panel,
+            Action::ToggleSurface => *show_surface = !*show_surface,
+            Action::ToggleLyrics => *lyrics = !*lyrics,
+            Action::LyricsEarlier => params.set(P::LyricsOffset, params.target(P::LyricsOffset) - 10.0),
+            Action::LyricsLater => params.set(P::LyricsOffset, params.target(P::LyricsOffset) + 10.0),
+            Action::FlyTitle => *fly_title = true,
+        }
+    }
+}
+
 /// Which control number does what. Saved with the settings.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Bindings {
@@ -332,20 +352,7 @@ impl Controller {
 
             if let Some(action) = bindings.buttons.get(&cc).copied() {
                 // Buttons are treated as toggles: every message is one press.
-                match action {
-                    Action::Toggle(t) => params.toggle(t),
-                    Action::MirrorNext => params.mirror = params.mirror.next(),
-                    Action::ShapeNext => params.shape = params.shape.next(),
-                    Action::TriggerNext => params.bass_trigger = params.bass_trigger.next(),
-                    Action::PaletteNext => params.step_palette(1),
-                    Action::PalettePrevious => params.step_palette(-1),
-                    Action::TogglePanel => *show_panel = !*show_panel,
-                    Action::ToggleSurface => *show_surface = !*show_surface,
-                    Action::ToggleLyrics => *lyrics = !*lyrics,
-                    Action::LyricsEarlier => params.set(P::LyricsOffset, params.target(P::LyricsOffset) - 10.0),
-                    Action::LyricsLater => params.set(P::LyricsOffset, params.target(P::LyricsOffset) + 10.0),
-                    Action::FlyTitle => *fly_title = true,
-                }
+                action.perform(params, show_panel, show_surface, lyrics, fly_title);
                 self.pressed.insert(cc, std::time::Instant::now());
                 continue;
             }

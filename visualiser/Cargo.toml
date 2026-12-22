@@ -17,6 +17,10 @@ midir = "0.11.0"
 rustfft = "6.4.1"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.151"
+# The phone remote: a WebSocket server for the page it serves, and a QR code
+# of its address for the phone's camera.
+tungstenite = { version = "0.30.0", default-features = false, features = ["handshake"] }
+qrcode = { version = "0.15.0", default-features = false }
 
 [target.'cfg(not(target_os = "android"))'.dependencies]
 cpal = "0.18.2"
