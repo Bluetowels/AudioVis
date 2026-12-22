@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- **Phone remote, all systems.** A small web server built into the app lets a phone on the same Wi-Fi change every setting from its browser, with nothing to install. Turn on "Control from a phone" in the new Phone remote section and open the address shown, or scan the QR code. The page has the controller's buttons, the presets and the preset cycle, every slider and switch laid out like the panel, and a live miniature of the picture that can be shown full screen. Changes from the phone glide like the controller's faders. Off by default; anyone on the network can use it while it is on. The port (8640 by default) can be changed, and `--remote` turns it on for one run.
+- **Lyrics round the circle stand up in 3D, all systems with lyrics.** At a steep 3D tilt the letters used to lie flat on the picture and were squashed into thin, shimmering slivers. Each letter now stands up facing the camera, at its place on the circle and sized by how far away it is, so the words stay solid and readable. "Letters stand up in 3D" in the Lyrics section (Circle only, on by default) switches back to the flat look.
+
 ## 0.5.0 (2026-12-22)
 
 - **No more crash with Bluetooth headsets, all systems.** Some Bluetooth headsets play at 16 kHz (when their microphone is in use, for example), and the app closed as soon as it started listening to one. It now works at any sample rate; the very top of the picture stays dark, since that sound isn't in the audio at all.

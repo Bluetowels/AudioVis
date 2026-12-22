@@ -18,6 +18,7 @@ Every pixel stands for a pair of frequencies, and its colour shows how loud thos
 - **HDR (Windows).** On an HDR display the loudest parts of the picture can be brighter than ordinary white, with adjustable base and peak brightness.
 - **Palettes.** Ten built-in palettes: Ember, Ice, Aurora, Neon, Sunset, Mono, Rainbow, Zigzag, Candy and Contour. Any of them can be reversed or banded.
 - **MIDI control.** It's mapped out of the box to a Korg nanoKONTROL2, and any slider can be re-assigned with MIDI learn.
+- **Phone remote.** Turn on "Control from a phone" in the Phone remote section and open the address it shows (or scan its QR code) in a phone's browser on the same Wi-Fi: every setting, the controller's buttons and the presets, with a live miniature of the picture. Nothing to install on the phone. `--remote` turns it on for one run.
 - **Presets.** Save and load named snapshots of every slider and switch, or let the app cycle through them, in order or at random, morphing smoothly from each to the next.
 
 ## How it works
@@ -333,6 +334,7 @@ Windows, and Android (see [Android](#android) for what differs there).
 |---|---|---|---|
 | Show lyrics | off | | Shows the words of the song over the picture, in time with the music |
 | Place | Bottom | Top, Middle, Bottom, Circle, Crawl | Lines across the picture at that height, round a circle about its middle, or rolling away into the distance |
+| Letters stand up in 3D | on | | Circle only: in 3D each letter stands up facing the camera instead of lying flat on the picture |
 | Justify the crawl | off | | Crawl only: makes every row the same width, as a film's opening crawl is |
 | Lyrics size | 5% of the picture's height | 2 to 12 | Height of the line being sung |
 | Lyrics strength | 0.4 | 0 to 1 | How much the lyrics show: 0 hides them altogether, low leaves them faint so the picture comes first, high makes them solid |
@@ -342,7 +344,7 @@ Windows, and Android (see [Android](#android) for what differs there).
 
 With Top, Middle or Bottom, the line being sung runs across the picture at that height. The line before fades out above it and the line to come waits below. Each line appears about 150 ms before it's sung.
 
-With Circle, the lyrics run round a circle about the middle of the picture and scroll, each line passing the top while it's sung; earlier lines move away to the left and the lines to come arrive from the right. In 3D the words lie on the picture, on the far side of the circle from the camera, so they tilt, turn and fly with it; steep tilts make them small, and Lyrics size makes up for it. "Show the next line" has no effect there.
+With Circle, the lyrics run round a circle about the middle of the picture and scroll, each line passing the top while it's sung; earlier lines move away to the left and the lines to come arrive from the right. In 3D the words sit on the picture, on the far side of the circle from the camera, so they turn and fly with it. With Letters stand up in 3D ticked, the default, each letter stands up facing the camera and is sized by how far away it is, so the words stay solid at steep tilts; untick it to lay the letters flat on the picture, where they tilt with it but get squashed thin when the camera is low. Steep tilts make them small, and Lyrics size makes up for it. "Show the next line" has no effect there.
 
 With Crawl, the lyrics are laid back on a plane like the opening titles of a space film: yellow, coming in at the bottom of the picture and rolling away up it into the distance, with the line being sung near the bottom, bright and glowing, and the rest dimmer and fading as they recede. It goes well with the stars. With Justify the crawl ticked, each line is made larger or smaller to fill the width, a long one is broken into even rows, and what is left is taken up between the words and letters; a very short line is only stretched so far and then sits in the middle. The typeface is a bold gothic read from the system's own fonts (Franklin Gothic Medium on Windows), which is close to the film's but not the same; no typeface is shipped with the app.
 

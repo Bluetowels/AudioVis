@@ -379,6 +379,8 @@ pub struct Params {
     pub lyrics_place: LyricsPlace,
     /// Crawl: make every row the full width of the block.
     pub lyrics_justify: bool,
+    /// Circle in 3D: letters stand up facing the camera instead of lying flat on the ground.
+    pub lyrics_upright: bool,
     /// Take the colours from the cover of the track that is playing.
     pub palette_from_cover: bool,
     pub backdrop: Backdrop,
@@ -409,6 +411,7 @@ impl Default for Params {
             lyrics_preview: true,
             lyrics_place: LyricsPlace::Bottom,
             lyrics_justify: false,
+            lyrics_upright: true,
             palette_from_cover: false,
             backdrop: Backdrop::Off,
             stars: false,
@@ -535,6 +538,40 @@ impl Params {
         p
     }
 
+    /// Change some settings from part of a saved settings object, as the
+    /// phone remote sends: any switch or choice, and under "values" any
+    /// slider by its key. Sliders glide to their new value, as from a
+    /// controller. Returns the sliders that moved.
+    pub fn apply_patch(&mut self, patch: &serde_json::Value) -> Result<Vec<P>, String> {
+        fn merge(into: &mut serde_json::Value, from: &serde_json::Value) {
+            match (into, from) {
+                (serde_json::Value::Object(a), serde_json::Value::Object(b)) => {
+                    for (k, v) in b {
+                        merge(a.entry(k.clone()).or_insert(serde_json::Value::Null), v);
+                    }
+                }
+                (a, b) => *a = b.clone(),
+            }
+        }
+        let mut whole = serde_json::to_value(self.to_saved()).map_err(|e| e.to_string())?;
+        merge(&mut whole, patch);
+        let saved: SavedParams = serde_json::from_value(whole).map_err(|e| e.to_string())?;
+        let mut next = Params::from_saved(&saved);
+        // Only the sliders named move, and they glide there.
+        (next.target, next.current) = (self.target, self.current);
+        let mut moved = Vec::new();
+        if let Some(values) = patch.get("values").and_then(|v| v.as_object()) {
+            for (key, value) in values {
+                if let (Some(d), Some(v)) = (DEFS.iter().find(|d| d.key == key), value.as_f64()) {
+                    next.set_target_norm(d.id, d.to_norm(v as f32));
+                    moved.push(d.id);
+                }
+            }
+        }
+        *self = next;
+        Ok(moved)
+    }
+
     pub fn to_saved(&self) -> SavedParams {
         SavedParams {
             values: DEFS.iter().map(|d| (d.key.to_string(), self.target(d.id))).collect(),
@@ -554,6 +591,7 @@ impl Params {
             lyrics_preview: self.lyrics_preview,
             lyrics_place: self.lyrics_place,
             lyrics_justify: self.lyrics_justify,
+            lyrics_upright: self.lyrics_upright,
             palette_from_cover: self.palette_from_cover,
             backdrop: self.backdrop,
             stars: self.stars,
@@ -579,6 +617,7 @@ impl Params {
             lyrics_preview: saved.lyrics_preview,
             lyrics_place: saved.lyrics_place,
             lyrics_justify: saved.lyrics_justify,
+            lyrics_upright: saved.lyrics_upright,
             palette_from_cover: saved.palette_from_cover,
             backdrop: saved.backdrop,
             stars: saved.stars,
@@ -634,6 +673,8 @@ pub struct SavedParams {
     pub lyrics_place: LyricsPlace,
     #[serde(default)]
     pub lyrics_justify: bool,
+    #[serde(default = "yes")]
+    pub lyrics_upright: bool,
     #[serde(default)]
     pub palette_from_cover: bool,
     #[serde(default)]

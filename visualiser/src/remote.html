@@ -1,0 +1,510 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#000000">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>AudioVis remote</title>
+<style>
+  :root {
+    --bg: #0b0b0e; --panel: #16161b; --line: #2a2a33; --text: #e8e8ee; --dim: #8b8b98;
+    --accent: #ff9a3c; --on: #3ccf8e;
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.35 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  body { padding-bottom: env(safe-area-inset-bottom); }
+  header { position: sticky; top: 0; z-index: 5; background: #000; }
+  .bar { display: flex; align-items: center; gap: 8px; padding: 6px 10px; padding-top: max(6px, env(safe-area-inset-top)); font-size: 13px; color: var(--dim); }
+  .bar b { color: var(--text); }
+  .dot { width: 9px; height: 9px; border-radius: 50%; background: #c33; flex: none; }
+  .dot.live { background: var(--on); }
+  .bar .playing { flex: 1; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .bar button { background: none; border: 1px solid var(--line); color: var(--text); border-radius: 6px; padding: 3px 8px; font: inherit; }
+  #view { display: block; width: 100%; height: 30vh; background: #000; object-fit: contain; image-rendering: auto; }
+  body.settings-only #view { display: none; }
+  body.big header { position: fixed; inset: 0; display: flex; flex-direction: column; }
+  body.big #view { flex: 1; height: auto; }
+  body.big main { display: none; }
+  main { padding: 8px 10px 40px; max-width: 720px; margin: 0 auto; }
+  .quick { display: grid; grid-template-columns: repeat(auto-fill, minmax(78px, 1fr)); gap: 5px; margin: 4px 0 10px; }
+  .quick button, .seg button, .chips button {
+    background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 8px;
+    padding: 7px 4px; font: inherit; font-size: 13px; min-height: 38px;
+  }
+  .quick button.on, .seg button.on, .chips button.on { border-color: var(--accent); color: var(--accent); }
+  .quick button:active, .chips button:active { background: #222230; }
+  details { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; margin: 8px 0; }
+  summary { padding: 12px; font-weight: 600; cursor: pointer; list-style: none; }
+  summary::before { content: "+ "; color: var(--dim); }
+  details[open] summary::before { content: "\2212 "; }
+  .items { padding: 0 12px 10px; }
+  .row { padding: 8px 0; border-top: 1px solid var(--line); }
+  .row:first-child { border-top: none; }
+  .row.hidden { display: none; }
+  .head { display: flex; align-items: baseline; gap: 8px; }
+  .head .name { flex: 1; }
+  .head .val { color: var(--accent); font-variant-numeric: tabular-nums; }
+  .head .reset { background: none; border: none; color: var(--dim); font-size: 17px; padding: 0 4px; }
+  .help { display: none; color: var(--dim); font-size: 13px; margin: 4px 0; }
+  .row.show-help .help { display: block; }
+  input[type=range] { width: 100%; height: 34px; margin: 2px 0 0; accent-color: var(--accent); }
+  .seg { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 6px; }
+  .seg button { flex: 1 1 auto; min-height: 36px; padding: 6px 8px; }
+  .switch { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+  .toggle { position: relative; width: 50px; height: 28px; flex: none; border-radius: 14px; background: #3a3a44; border: none; }
+  .toggle::after { content: ""; position: absolute; top: 3px; left: 3px; width: 22px; height: 22px; border-radius: 50%; background: #ddd; transition: left .12s; }
+  .toggle.on { background: var(--on); }
+  .toggle.on::after { left: 25px; }
+  input[type=color] { width: 48px; height: 32px; border: 1px solid var(--line); background: none; padding: 0; border-radius: 6px; }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; }
+  .note { color: var(--dim); font-size: 13px; margin: 6px 0; }
+  #offline { display: none; position: fixed; bottom: 12px; left: 50%; transform: translateX(-50%); background: #511; color: #fff; padding: 8px 14px; border-radius: 8px; font-size: 13px; z-index: 9; }
+  body.offline #offline { display: block; }
+</style>
+</head>
+<body>
+<header>
+  <div class="bar">
+    <span class="dot" id="dot"></span>
+    <b>AudioVis</b>
+    <span class="playing" id="playing"></span>
+    <span id="fps"></span>
+    <button id="big" title="Show the picture large">Picture</button>
+    <button id="hide" title="Hide the picture and leave only the settings">Settings</button>
+  </div>
+  <canvas id="view" width="240" height="135"></canvas>
+</header>
+<main>
+  <div class="quick" id="quick"></div>
+  <details id="presets-box" open>
+    <summary>Presets</summary>
+    <div class="items">
+      <div class="chips" id="presets"></div>
+      <div class="row switch"><span>Cycle through presets</span><button class="toggle" id="cycle"></button></div>
+    </div>
+  </details>
+  <div id="sections"></div>
+  <p class="note">Tap a setting's name for what it does. &#8634; puts it back to its default.</p>
+</main>
+<div id="offline">Not connected to AudioVis. Trying again&#8230;</div>
+<script>
+"use strict";
+let hello = null, state = null, socket = null;
+const defs = {};                 // key -> definition
+const sliders = {};              // key -> {input, val, row}
+const touched = {};              // key -> time last moved here, so the app's echo does not fight the finger
+const views = [];                // functions that refresh controls from the state
+const pending = {};              // slider values waiting for the next send
+let sendQueued = false;
+
+const $ = id => document.getElementById(id);
+const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined) e.textContent = text; return e; };
+
+function send(obj) {
+  if (socket && socket.readyState === 1) socket.send(JSON.stringify(obj));
+}
+
+// Slider moves are gathered and sent at most once a frame.
+function queueValue(key, value) {
+  pending[key] = value;
+  touched[key] = performance.now();
+  if (sendQueued) return;
+  sendQueued = true;
+  requestAnimationFrame(() => {
+    sendQueued = false;
+    const values = Object.assign({}, pending);
+    for (const k in pending) delete pending[k];
+    send({ patch: { values } });
+  });
+}
+
+const toNorm = (d, v) => {
+  v = Math.min(d.max, Math.max(d.min, v));
+  return d.log ? Math.log(v / d.min) / Math.log(d.max / d.min) : (v - d.min) / (d.max - d.min);
+};
+const fromNorm = (d, n) => {
+  let v = d.log ? d.min * Math.pow(d.max / d.min, n) : d.min + n * (d.max - d.min);
+  if (d.key === "palette") v = Math.round(v);
+  if (d.key === "lyrics_offset") v = Math.round(v / 10) * 10;
+  return v;
+};
+
+function format(d, v) {
+  if (d.key === "palette") return hello.palettes[Math.round(v)]?.name ?? "";
+  if (d.key === "freq_low" || d.key === "freq_high") return Math.round(27.5 * Math.pow(2, v)) + " Hz";
+  const span = d.max - d.min;
+  const digits = Math.abs(v) >= 100 || span >= 200 ? 0 : span >= 10 ? 1 : 2;
+  return v.toFixed(digits) + (d.unit ? " " + d.unit : "");
+}
+
+// Which rows only matter in some states, as on the desktop panel.
+const showWhen = {
+  kick_sensitivity: s => s.params.bass_trigger === "Kick",
+  kick_interval: s => s.params.bass_trigger === "Kick",
+  angular: s => s.params.shape === "Circle",
+  stereo_emphasis: s => s.params.stereo,
+  surround_amount: s => s.params.stereo,
+  surround_colour: s => s.params.stereo,
+  backdrop_amount: s => s.params.backdrop === "Cover",
+  lyrics_justify: s => s.params.lyrics_place === "Crawl",
+  lyrics_upright: s => s.params.lyrics_place === "Circle",
+};
+
+function helpRow(row, name, text) {
+  if (!text) return;
+  const help = el("div", "help", text);
+  row.appendChild(help);
+  name.addEventListener("click", () => row.classList.toggle("show-help"));
+}
+
+function buildSlider(key) {
+  const d = defs[key];
+  const row = el("div", "row");
+  const head = el("div", "head");
+  const name = el("span", "name", d.name);
+  const val = el("span", "val");
+  const reset = el("button", "reset", "\u21BA");
+  reset.title = "Back to the default";
+  head.append(name, val, reset);
+  row.appendChild(head);
+  helpRow(row, name, d.help);
+  const input = el("input");
+  input.type = "range"; input.min = 0; input.max = 1; input.step = d.key === "palette" ? 1 / (d.max - d.min) : 0.001;
+  input.addEventListener("input", () => {
+    const v = fromNorm(d, parseFloat(input.value));
+    val.textContent = format(d, v);
+    queueValue(key, v);
+  });
+  reset.addEventListener("click", () => {
+    input.value = toNorm(d, d.default);
+    val.textContent = format(d, d.default);
+    queueValue(key, d.default);
+  });
+  row.appendChild(input);
+  sliders[key] = { input, val, row };
+  views.push(s => {
+    const v = s.params.values[key];
+    if (v === undefined) return;
+    if (performance.now() - (touched[key] || 0) > 700) input.value = toNorm(d, v);
+    if (performance.now() - (touched[key] || 0) > 700) val.textContent = format(d, v);
+    if (showWhen[key]) row.classList.toggle("hidden", !showWhen[key](s));
+  });
+  return row;
+}
+
+function buildChoice(item) {
+  const row = el("div", "row");
+  const head = el("div", "head");
+  head.appendChild(el("span", "name", item.label));
+  row.appendChild(head);
+  const seg = el("div", "seg");
+  const buttons = item.options.map(([value, label]) => {
+    const b = el("button", "", label);
+    b.addEventListener("click", () => send({ patch: { [item.field]: value } }));
+    seg.appendChild(b);
+    return [value, b];
+  });
+  row.appendChild(seg);
+  views.push(s => {
+    for (const [value, b] of buttons) b.classList.toggle("on", s.params[item.field] === value);
+    if (showWhen[item.field]) row.classList.toggle("hidden", !showWhen[item.field](s));
+  });
+  return row;
+}
+
+function buildSwitch(item) {
+  const row = el("div", "row switch");
+  const name = el("span", "", item.label);
+  const t = el("button", "toggle");
+  row.append(name, t);
+  const read = s => item.kind === "app" ? s[item.field] : s.params[item.field];
+  t.addEventListener("click", () => {
+    const now = !t.classList.contains("on");
+    t.classList.toggle("on", now);
+    if (item.kind === "app") send({ [item.field]: now });
+    else send({ patch: { [item.field]: now } });
+  });
+  views.push(s => {
+    t.classList.toggle("on", !!read(s));
+    if (showWhen[item.field]) row.classList.toggle("hidden", !showWhen[item.field](s));
+  });
+  return row;
+}
+
+const hex = c => "#" + c.map(v => Math.round(Math.min(1, Math.max(0, v)) * 255).toString(16).padStart(2, "0")).join("");
+const rgb = h => [1, 3, 5].map(i => parseInt(h.substr(i, 2), 16) / 255);
+
+function buildColour(item) {
+  const row = el("div", "row switch");
+  const name = el("span", "", item.label);
+  const right = el("span");
+  const picker = el("input"); picker.type = "color";
+  const t = el("button", "toggle");
+  right.style.display = "flex"; right.style.gap = "10px"; right.style.alignItems = "center";
+  right.append(picker, t);
+  row.append(name, right);
+  const own = s => {
+    const p = hello.palettes[Math.round(s.params.values.palette)] || hello.palettes[0];
+    return item.field === "bass_colour" ? p.accent : p.surround;
+  };
+  t.addEventListener("click", () => {
+    const on = !t.classList.contains("on");
+    send({ patch: { [item.field]: on ? own(state) : null } });
+  });
+  picker.addEventListener("input", () => {
+    touched[item.field] = performance.now();
+    send({ patch: { [item.field]: rgb(picker.value) } });
+  });
+  views.push(s => {
+    const c = s.params[item.field];
+    t.classList.toggle("on", !!c);
+    picker.style.visibility = c ? "visible" : "hidden";
+    if (c && performance.now() - (touched[item.field] || 0) > 700) picker.value = hex(c);
+    if (showWhen[item.field]) row.classList.toggle("hidden", !showWhen[item.field](s));
+  });
+  return row;
+}
+
+// Quick buttons: the same actions as the controller's buttons.
+const toggleField = { FlipX: "flip_x", FlipY: "flip_y", Stereo: "stereo", AutoGain: "auto_gain", BassBoost: "bass_boost", ReversePalette: "reverse_palette" };
+function choiceLabel(field, value) {
+  for (const sec of hello.sections) for (const it of sec.items)
+    if (it.field === field && it.options) for (const [v, l] of it.options) if (v === value) return l;
+  return value;
+}
+function buildQuick() {
+  const box = $("quick");
+  box.textContent = "";
+  for (const [action, label, help] of hello.actions) {
+    if (action === "ToggleSurface") continue;
+    const b = el("button", "", label);
+    b.title = help;
+    b.addEventListener("click", () => send({ action }));
+    box.appendChild(b);
+    views.push(s => {
+      let on = null, text = label;
+      if (action.Toggle) on = s.params[toggleField[action.Toggle]];
+      if (action === "ToggleLyrics") on = s.lyrics;
+      if (action === "TogglePanel") on = s.panel;
+      if (action === "MirrorNext") text = "Mirror: " + choiceLabel("mirror", s.params.mirror);
+      if (action === "ShapeNext") text = choiceLabel("shape", s.params.shape);
+      if (action === "TriggerNext") text = "Bass follows " + choiceLabel("bass_trigger", s.params.bass_trigger).toLowerCase();
+      b.classList.toggle("on", !!on);
+      b.textContent = text;
+    });
+  }
+}
+
+function build() {
+  views.length = 0;
+  for (const d of hello.defs) defs[d.key] = d;
+  buildQuick();
+  const box = $("sections");
+  box.textContent = "";
+  const open = JSON.parse(localStorage.getItem("audiovis-open") || '["Level","Bass boost","Picture","Colour"]');
+  for (const sec of hello.sections) {
+    const det = el("details");
+    det.open = open.includes(sec.name);
+    det.addEventListener("toggle", () => {
+      const now = [...document.querySelectorAll("#sections details")].filter(d => d.open).map(d => d.firstChild.textContent);
+      localStorage.setItem("audiovis-open", JSON.stringify(now));
+    });
+    det.appendChild(el("summary", "", sec.name));
+    const items = el("div", "items");
+    for (const it of sec.items) {
+      if (it.kind === "slider") items.appendChild(buildSlider(it.key));
+      else if (it.kind === "choice") items.appendChild(buildChoice(it));
+      else if (it.kind === "switch" || it.kind === "app") items.appendChild(buildSwitch(it));
+      else if (it.kind === "colour") items.appendChild(buildColour(it));
+    }
+    det.appendChild(items);
+    box.appendChild(det);
+  }
+  $("cycle").onclick = () => send({ cycle: !$("cycle").classList.contains("on") });
+  views.push(s => {
+    $("cycle").classList.toggle("on", !!s.cycle);
+    $("playing").textContent = s.playing || "";
+    const chips = $("presets");
+    const names = JSON.stringify(s.presets);
+    if (chips.dataset.names !== names) {
+      chips.dataset.names = names;
+      chips.textContent = "";
+      if (!s.presets.length) chips.appendChild(el("span", "note", "No presets saved yet. Save some in the app's panel."));
+      for (const name of s.presets) {
+        const b = el("button", "", name);
+        b.dataset.name = name;
+        b.addEventListener("click", () => send({ preset: name }));
+        chips.appendChild(b);
+      }
+    }
+    for (const b of chips.querySelectorAll("button")) b.classList.toggle("on", b.dataset.name === s.preset);
+  });
+}
+
+function refresh() {
+  if (!state) return;
+  for (const v of views) v(state);
+}
+
+// ---- The small copy of the picture, drawn from the levels the app sends. ----
+const canvas = $("view");
+const ctx = canvas.getContext("2d");
+let image = null, frame = null, drawQueued = false;
+
+function level(row, n, f) {
+  const pos = f * n - 0.5;
+  const i = Math.floor(pos);
+  let t = pos - i;
+  t = t * t * (3 - 2 * t);
+  const at = k => row[Math.min(n - 1, Math.max(0, k))] / 255;
+  return at(i) + (at(i + 1) - at(i)) * t;
+}
+
+function draw() {
+  drawQueued = false;
+  if (!frame || !state) return;
+  const f = frame, p = state.params, v = p.values;
+  const W = 240, H = Math.max(60, Math.min(400, Math.round(W / Math.max(0.3, f.aspect))));
+  if (canvas.width !== W || canvas.height !== H) { canvas.width = W; canvas.height = H; image = null; }
+  if (!image) image = ctx.createImageData(W, H);
+  const px = image.data;
+
+  // Colour for each brightness step: palette with banding and contrast.
+  const stops = [[0, 0, 0], ...f.stops];
+  const count = f.stops.length, banding = v.banding, contrast = v.contrast;
+  const lut = new Uint8ClampedArray(256 * 3);
+  for (let k = 0; k < 256; k++) {
+    const t = Math.pow(k / 255, contrast);
+    const s = t * count;
+    const i = Math.min(Math.floor(s), count - 1);
+    let m = s - i;
+    if (i > 0) m = Math.min(1, Math.max(0, (m - 0.5) / (1 - banding + 1e-3) + 0.5));
+    for (let c = 0; c < 3; c++) lut[k * 3 + c] = 255 * (stops[i][c] + (stops[i + 1][c] - stops[i][c]) * m);
+  }
+
+  let low = v.freq_low / 9, high = v.freq_high / 9;
+  if (high < low + 0.02) { low = Math.min(low, 0.98); high = Math.min(1, low + 0.02); }
+  const inRange = u => low + u * (high - low);
+  const blend = v.combine, gain = f.gain, glow = f.glow, bright = v.brightness;
+  const combine = (a, b) => {
+    const either = Math.max(a, b) * (0.35 + 0.65 * Math.min(a, b));
+    return a * b + (either - a * b) * blend;
+  };
+  const accent = f.accent, underlay = p.bass_style === "Underlay";
+  const aspect = f.aspect, corner = Math.hypot(0.5 * aspect, 0.5);
+  const [strength, radius] = f.pulse;
+  const n = f.bins;
+
+  let across = null, up = null;
+  if (p.shape !== "Circle") {
+    // The cross view splits into a level per column and a level per row.
+    const fold = (u, mirrored) => mirrored ? 1 - Math.abs(2 * u - 1) : u;
+    across = new Float32Array(W); up = new Float32Array(H);
+    for (let x = 0; x < W; x++) {
+      let u = fold((x + 0.5) / W, p.mirror === "Quadrants" || p.mirror === "LeftRight");
+      if (!p.flip_x) u = 1 - u;
+      across[x] = level(f.across, n, inRange(u));
+    }
+    for (let y = 0; y < H; y++) {
+      let u = fold(1 - (y + 0.5) / H, p.mirror === "Quadrants" || p.mirror === "TopBottom");
+      if (!p.flip_y) u = 1 - u;
+      up[y] = level(f.up, n, inRange(u));
+    }
+  }
+  for (let y = 0; y < H; y++) {
+    const uy = 1 - (y + 0.5) / H;   // up the screen, as the app's shader counts
+    for (let x = 0; x < W; x++) {
+      const ux = (x + 0.5) / W;
+      const dx = (ux - 0.5) * aspect, dy = uy - 0.5;
+      const r = Math.hypot(dx, dy) / corner;
+      let val;
+      if (across) {
+        const a = across[x], b = up[y];
+        val = combine(a, b);
+        val = val * gain + glow * Math.max(a, b) * (1 - val);
+      } else {
+        const a = level(f.across, n, inRange(Math.min(1, p.flip_x ? 1 - r : r)));
+        val = combine(a, a);
+        if (v.angular > 0) {
+          let g = 1 - Math.abs(((Math.atan2(dx, dy) / 6.2831853 + 0.5) * 2 % 1) * 2 - 1);
+          if (p.flip_y) g = 1 - g;
+          val += (combine(a, level(f.across, n, inRange(g))) - val) * v.angular;
+        }
+        val = r > 1.03 ? 0 : val * gain;
+      }
+      const k = Math.round(Math.min(1, Math.max(0, val * bright)) * 255) * 3;
+      let cr = lut[k] / 255, cg = lut[k + 1] / 255, cb = lut[k + 2] / 255;
+      if (strength > 0.001) {
+        if (underlay) {
+          const dark = 1 - Math.min(1, Math.max(cr, cg, cb) / (0.04 + 0.5 * v.bass_glow));
+          const fill = c => Math.min(1, accent[c] * strength + Math.max(strength - 1, 0) * 0.7);
+          cr += fill(0) * dark * (1 - cr); cg += fill(1) * dark * (1 - cg); cb += fill(2) * dark * (1 - cb);
+        } else {
+          const reach = r / Math.max(radius, 1e-3);
+          const pulse = strength * Math.exp(-reach * reach);
+          const wash = c => Math.min(1, accent[c] * pulse + Math.max(pulse - 1, 0) * 0.7);
+          cr = 1 - (1 - cr) * (1 - wash(0)); cg = 1 - (1 - cg) * (1 - wash(1)); cb = 1 - (1 - cb) * (1 - wash(2));
+        }
+      }
+      const o = (y * W + x) * 4;
+      px[o] = cr * 255; px[o + 1] = cg * 255; px[o + 2] = cb * 255; px[o + 3] = 255;
+    }
+  }
+  ctx.putImageData(image, 0, 0);
+}
+
+function readLevels(buffer) {
+  const d = new DataView(buffer);
+  if (d.getUint8(0) !== hello?.levels_version) return;
+  const count = d.getUint8(1), bins = d.getUint16(2, true);
+  const f32 = o => d.getFloat32(o, true);
+  const colour = o => [0, 1, 2].map(c => d.getUint8(o + c) / 255);
+  const stops = [];
+  for (let i = 0; i < count; i++) stops.push(colour(28 + i * 3));
+  frame = {
+    gain: f32(4), glow: f32(8), pulse: [f32(12), f32(16)], aspect: f32(20), fps: f32(24),
+    stops, accent: colour(52), surround: colour(55), bins,
+    across: new Uint8Array(buffer, 60, bins), up: new Uint8Array(buffer, 60 + bins, bins),
+  };
+  $("fps").textContent = Math.round(frame.fps) + " fps";
+  if (!drawQueued && !document.body.classList.contains("settings-only")) { drawQueued = true; requestAnimationFrame(draw); }
+}
+
+// ---- Connection, kept up for as long as the page is open. ----
+function connect() {
+  socket = new WebSocket("ws://" + location.host + "/ws");
+  socket.binaryType = "arraybuffer";
+  socket.onopen = () => { $("dot").classList.add("live"); document.body.classList.remove("offline"); };
+  socket.onmessage = e => {
+    if (typeof e.data !== "string") { readLevels(e.data); return; }
+    const m = JSON.parse(e.data);
+    if (m.type === "hello") { hello = m; build(); }
+    if (m.type === "state") { state = m; refresh(); }
+  };
+  socket.onclose = () => {
+    $("dot").classList.remove("live");
+    document.body.classList.add("offline");
+    setTimeout(connect, 1000);
+  };
+}
+connect();
+
+$("big").onclick = () => {
+  document.body.classList.remove("settings-only");
+  const big = document.body.classList.toggle("big");
+  $("big").textContent = big ? "Controls" : "Picture";
+  if (big && document.documentElement.requestFullscreen) document.documentElement.requestFullscreen().catch(() => {});
+  if (!big && document.fullscreenElement) document.exitFullscreen().catch(() => {});
+};
+$("hide").onclick = () => {
+  document.body.classList.remove("big");
+  $("big").textContent = "Picture";
+  const only = document.body.classList.toggle("settings-only");
+  $("hide").textContent = only ? "Show picture" : "Settings";
+};
+canvas.addEventListener("click", () => $("big").click());
+</script>
+</body>
+</html>
