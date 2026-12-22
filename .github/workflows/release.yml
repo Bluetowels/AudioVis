@@ -68,9 +68,14 @@ jobs:
             found
           ' CHANGELOG.md > notes.md
           [ -s notes.md ] || echo "See CHANGELOG.md." > notes.md
-          ls -l artifacts/*/
+          # The macOS artifact keeps the dmg under installer/output/, so search
+          # each artifact rather than expecting the files at its top.
+          ls -lR artifacts/
+          files=()
+          for pattern in AudioVis-Windows:'*.exe' AudioVis-macOS:'*.dmg' AudioVis-Android:'*.apk'; do
+            found="$(find "artifacts/${pattern%%:*}" -name "${pattern#*:}")"
+            [ -n "$found" ] || { echo "::error::No ${pattern#*:} in ${pattern%%:*}"; exit 1; }
+            files+=($found)
+          done
           gh release create "$GITHUB_REF_NAME" --draft --verify-tag \
-            --title "AudioVis $VERSION" --notes-file notes.md \
-            artifacts/AudioVis-Windows/*.exe \
-            artifacts/AudioVis-macOS/*.dmg \
-            artifacts/AudioVis-Android/*.apk
+            --title "AudioVis $VERSION" --notes-file notes.md "${files[@]}"
