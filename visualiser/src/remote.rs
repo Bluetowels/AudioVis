@@ -364,7 +364,11 @@ fn hello() -> Value {
             "Lyrics",
             cat(vec![
                 vec![app_switch("lyrics", "Show lyrics"), choice("lyrics_place", "Where", &LyricsPlace::ALL, LyricsPlace::label)],
-                vec![switch("lyrics_justify", "Justify the crawl"), switch("lyrics_preview", "Show the next line")],
+                vec![
+                    switch("lyrics_justify", "Justify the crawl"),
+                    switch("lyrics_upright", "Letters stand up in 3D"),
+                    switch("lyrics_preview", "Show the next line"),
+                ],
                 sliders(&[P::LyricsSize, P::LyricsStrength, P::LyricsActive, P::LyricsFadeOut, P::LyricsFadeIn, P::LyricsOffset]),
             ]),
         ),
