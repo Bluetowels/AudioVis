@@ -20,6 +20,109 @@ struct SurfaceState {
     resizing: bool,
     needs_reconfigure: bool,
     needs_recreate: bool,
+    /// AudioVis: set while the window's monitor can't show the HDR format the
+    /// app draws in (see [`configure_surface`](Painter::configure_surface)).
+    sdr_fallback: Option<SdrFallback>,
+}
+
+/// AudioVis: while the window is on a monitor whose surface doesn't offer the
+/// HDR format, the frame is drawn in that format to this texture and then
+/// copied to the surface in an SDR format it does offer.
+struct SdrFallback {
+    /// The format the surface is configured with.
+    surface_format: wgpu::TextureFormat,
+    /// Where the frame is drawn, in the app's own (HDR) format.
+    view: wgpu::TextureView,
+}
+
+/// AudioVis: the pipeline that copies an [`SdrFallback`] frame to the surface.
+struct SdrBlit {
+    surface_format: wgpu::TextureFormat,
+    pipeline: wgpu::RenderPipeline,
+    layout: wgpu::BindGroupLayout,
+    params: wgpu::Buffer,
+}
+
+impl SdrBlit {
+    fn new(device: &wgpu::Device, surface_format: wgpu::TextureFormat) -> Self {
+        let shader = device.create_shader_module(wgpu::include_wgsl!("sdr_blit.wgsl"));
+        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("audiovis_sdr_blit"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+            ],
+        });
+        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("audiovis_sdr_blit"),
+            bind_group_layouts: &[Some(&layout)],
+            immediate_size: 0,
+        });
+        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("audiovis_sdr_blit"),
+            layout: Some(&pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs_main"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs_main"),
+                compilation_options: Default::default(),
+                targets: &[Some(surface_format.into())],
+            }),
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+        let params = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("audiovis_sdr_blit"),
+            size: 16,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        Self {
+            surface_format,
+            pipeline,
+            layout,
+            params,
+        }
+    }
+}
+
+/// AudioVis: the SDR format to use when the surface doesn't offer the app's
+/// format, and whether the copy has to apply the sRGB curve itself.
+fn sdr_format(formats: &[wgpu::TextureFormat]) -> (wgpu::TextureFormat, bool) {
+    use wgpu::TextureFormat as F;
+    for format in [F::Bgra8UnormSrgb, F::Rgba8UnormSrgb, F::Bgra8Unorm, F::Rgba8Unorm, F::Rgb10a2Unorm] {
+        if formats.contains(&format) {
+            return (format, !format.is_srgb());
+        }
+    }
+    let format = formats.first().copied().unwrap_or(F::Bgra8Unorm);
+    (format, !format.is_srgb())
 }
 
 /// Everything you need to paint egui with [`wgpu`] on [`winit`].
@@ -43,6 +146,9 @@ pub struct Painter {
     surfaces: ViewportIdMap<SurfaceState>,
     capture_tx: CaptureSender,
     capture_rx: CaptureReceiver,
+
+    /// AudioVis: see [`SdrFallback`].
+    sdr_blit: Option<SdrBlit>,
 }
 
 impl Painter {
@@ -83,6 +189,8 @@ impl Painter {
 
             capture_tx,
             capture_rx,
+
+            sdr_blit: None,
         }
     }
 
@@ -94,7 +202,7 @@ impl Painter {
     }
 
     fn configure_surface(
-        surface_state: &SurfaceState,
+        surface_state: &mut SurfaceState,
         render_state: &RenderState,
         config: &SurfaceConfig,
     ) {
@@ -117,12 +225,57 @@ impl Painter {
         let width = surface_state.width;
         let height = surface_state.height;
 
+        // AudioVis: the format the app draws in is fixed when it starts, but
+        // what a surface offers depends on the monitor the window is on. An
+        // HDR format offered on an HDR monitor is gone once the window is
+        // dragged onto an SDR one, and configuring with it anyway is an error
+        // that stops the app. So check each time, and when the format isn't
+        // offered, draw to a texture and copy that over in an SDR format.
+        let offered = surface_state
+            .surface
+            .get_capabilities(&render_state.adapter)
+            .formats;
+        let format = if offered.is_empty() || offered.contains(&render_state.target_format) {
+            if surface_state.sdr_fallback.take().is_some() {
+                log::info!("The surface offers {:?} again", render_state.target_format);
+            }
+            render_state.target_format
+        } else {
+            let (format, _) = sdr_format(&offered);
+            if surface_state.sdr_fallback.is_none() {
+                log::info!(
+                    "This monitor's surface doesn't offer {:?}; drawing in it and showing the frame as {format:?}",
+                    render_state.target_format
+                );
+            }
+            let texture = render_state.device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("audiovis_sdr_fallback"),
+                size: wgpu::Extent3d {
+                    width: surface_state.width.max(1),
+                    height: surface_state.height.max(1),
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: render_state.target_format,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                    | wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            });
+            surface_state.sdr_fallback = Some(SdrFallback {
+                surface_format: format,
+                view: texture.create_view(&wgpu::TextureViewDescriptor::default()),
+            });
+            format
+        };
+
         let mut surf_config = wgpu::SurfaceConfiguration {
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-            format: render_state.target_format,
+            format,
             present_mode,
             alpha_mode: surface_state.alpha_mode,
-            view_formats: vec![render_state.target_format],
+            view_formats: vec![format],
             ..surface_state
                 .surface
                 .get_default_config(&render_state.adapter, width, height)
@@ -302,6 +455,7 @@ impl Painter {
                 resizing,
                 needs_reconfigure: false,
                 needs_recreate: false,
+                sdr_fallback: None,
             },
         );
         let Some(width) = NonZeroU32::new(width) else {
@@ -631,6 +785,15 @@ impl Painter {
             }
         };
 
+        // AudioVis: on a monitor that can't show the app's format, draw to the
+        // fallback texture and copy it to the frame afterwards. Screenshots
+        // are skipped meanwhile.
+        let fallback = surface_state
+            .sdr_fallback
+            .as_ref()
+            .map(|f| (f.surface_format, f.view.clone()));
+        let capture = capture && fallback.is_none();
+
         let mut capture_buffer = None;
         {
             let renderer = render_state.renderer.read();
@@ -645,7 +808,10 @@ impl Painter {
             } else {
                 &output_frame.texture
             };
-            let target_view = target_texture.create_view(&wgpu::TextureViewDescriptor::default());
+            let target_view = match &fallback {
+                Some((_, view)) => view.clone(),
+                None => target_texture.create_view(&wgpu::TextureViewDescriptor::default()),
+            };
 
             let (view, resolve_target) = (self.options.msaa_samples > 1)
                 .then_some(self.msaa_texture_view.get(&viewport_id))
@@ -718,6 +884,67 @@ impl Painter {
                     &mut encoder,
                 ));
             }
+        }
+
+        if let Some((surface_format, source)) = &fallback {
+            if self
+                .sdr_blit
+                .as_ref()
+                .is_none_or(|b| b.surface_format != *surface_format)
+            {
+                self.sdr_blit = Some(SdrBlit::new(&render_state.device, *surface_format));
+            }
+            let blit = self.sdr_blit.as_ref().unwrap();
+            let (_, encode) = sdr_format(&[*surface_format]);
+            // The interface's white is drawn at the HDR brightness setting;
+            // bring that back to the SDR monitor's white.
+            let params: [f32; 4] = [
+                1.0 / crate::hdr_ui_scale().max(0.01),
+                if encode { 1.0 } else { 0.0 },
+                0.0,
+                0.0,
+            ];
+            render_state
+                .queue
+                .write_buffer(&blit.params, 0, bytemuck::cast_slice(&params));
+            let bind_group = render_state
+                .device
+                .create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("audiovis_sdr_blit"),
+                    layout: &blit.layout,
+                    entries: &[
+                        wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: wgpu::BindingResource::TextureView(source),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 1,
+                            resource: blit.params.as_entire_binding(),
+                        },
+                    ],
+                });
+            let frame_view = output_frame
+                .texture
+                .create_view(&wgpu::TextureViewDescriptor::default());
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("audiovis_sdr_blit"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &frame_view,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                        store: wgpu::StoreOp::Store,
+                    },
+                    depth_slice: None,
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_pipeline(&blit.pipeline);
+            pass.set_bind_group(0, &bind_group, &[]);
+            pass.draw(0..3, 0..1);
         }
 
         let encoded = {
