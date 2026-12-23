@@ -43,5 +43,10 @@ jni = "0.21.1"
 # A copy of egui-wgpu with two small changes for HDR output: it can pick a
 # 16-bit float surface, and draws the interface at a set brightness on one.
 # Search the copy for "AudioVis" to find them.
+#
+# A copy of winit 0.30.13 with one fix from a later winit for Windows 11: a
+# window moved onto a monitor with a different scale (say 175% to 200%) no
+# longer flips between the two, grows and freezes. Search it for "AudioVis".
 [patch.crates-io]
 egui-wgpu = { path = "vendor/egui-wgpu" }
+winit = { path = "vendor/winit" }
