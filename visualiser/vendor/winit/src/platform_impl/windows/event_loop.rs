@@ -2305,8 +2305,17 @@ unsafe fn public_window_callback_inner(
                 }
             }
 
-            let new_outer_rect: RECT;
-            {
+            // AudioVis: the adjustments below were written for early Windows 10
+            // builds. On Windows 11 they fight the position Windows suggests, so
+            // a window dragged onto a monitor with a different scale flips
+            // between the two scales, grows and freezes. Windows 11's suggestion
+            // is used as it is, as winit itself now does (rust-windowing/winit
+            // commit 488c036, "win32: disable DPI re-adjustments on Windows 11").
+            let older_windows = super::dark_mode::WIN10_BUILD_VERSION
+                .is_some_and(|build| build < 22000);
+            let new_outer_rect: RECT = if !older_windows {
+                suggested_rect
+            } else {
                 let suggested_ul =
                     (suggested_rect.left + margin_left, suggested_rect.top + margin_top);
 
@@ -2349,7 +2358,7 @@ unsafe fn public_window_callback_inner(
                 let new_dpi_monitor = unsafe { MonitorFromWindow(window, MONITOR_DEFAULTTONULL) };
                 let conservative_rect_monitor =
                     unsafe { MonitorFromRect(&conservative_rect, MONITOR_DEFAULTTONULL) };
-                new_outer_rect = if conservative_rect_monitor == new_dpi_monitor {
+                if conservative_rect_monitor == new_dpi_monitor {
                     conservative_rect
                 } else {
                     let get_monitor_rect = |monitor| {
@@ -2402,8 +2411,8 @@ unsafe fn public_window_callback_inner(
                     }
 
                     conservative_rect
-                };
-            }
+                }
+            };
 
             unsafe {
                 SetWindowPos(
