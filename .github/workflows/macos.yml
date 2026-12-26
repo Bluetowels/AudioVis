@@ -80,3 +80,4 @@ jobs:
             selftest.png
             selftest.txt
           if-no-files-found: error
+          retention-days: 7
