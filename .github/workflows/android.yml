@@ -82,6 +82,7 @@ jobs:
           name: AudioVis-Android
           path: android/output/*.apk
           if-no-files-found: error
+          retention-days: 7
 
   # Installs the APK in an emulator, starts it (a first run shows the test
   # signal) and saves what is on the screen. An emulator's graphics are not
@@ -124,3 +125,4 @@ jobs:
             emulator-late.png
             emulator.txt
           if-no-files-found: warn
+          retention-days: 7

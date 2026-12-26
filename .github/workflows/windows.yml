@@ -77,6 +77,7 @@ jobs:
           name: AudioVis-Windows-exe-unsigned
           path: visualiser/target/release/audiovis.exe
           if-no-files-found: error
+          retention-days: 7
 
       - name: Sign the exe
         if: env.SIGN == 'true'
@@ -104,6 +105,7 @@ jobs:
           name: AudioVis-Windows-installer-unsigned
           path: installer/output/AudioVis-Setup-*.exe
           if-no-files-found: error
+          retention-days: 7
 
       - name: Sign the installer
         if: env.SIGN == 'true'
@@ -138,3 +140,4 @@ jobs:
           name: AudioVis-Windows
           path: installer/output/AudioVis-Setup-*.exe
           if-no-files-found: error
+          retention-days: 7
