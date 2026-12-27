@@ -1,0 +1,48 @@
+{
+  "values": {
+    "angular": 1.0,
+    "auto_gain_speed": 0.5,
+    "banding": 0.0,
+    "bass_amount": 0.57,
+    "bass_cutoff": 100.0,
+    "bass_glow": 0.3,
+    "bass_release": 10.0,
+    "bass_sharpen": 0.3,
+    "bass_window": 199.99998,
+    "brightness": 1.007874,
+    "combine": 0.0,
+    "contrast": 1.0,
+    "decay": 0.0,
+    "detail": 0.25,
+    "freq_high": 9.0,
+    "freq_low": 0.0,
+    "palette": 7.0,
+    "range": 60.0,
+    "reference": -10.0,
+    "sharpen": 0.17,
+    "slope": 0.0,
+    "smoothing": 1.0,
+    "stereo_emphasis": 1.0,
+    "surround_amount": 1.0
+  },
+  "shape": "Cross",
+  "mirror": "Quadrants",
+  "flip_x": false,
+  "flip_y": false,
+  "stereo": true,
+  "auto_gain": true,
+  "bass_boost": true,
+  "reverse_palette": false,
+  "bass_flare": false,
+  "bass_style": "Pulse",
+  "bass_colour": [
+    0.100000024,
+    1.0,
+    0.18509108
+  ],
+  "surround_colour": [
+    1.0,
+    0.0,
+    0.0
+  ]
+}

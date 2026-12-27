@@ -644,11 +644,22 @@ pub fn yes() -> bool {
     true
 }
 
+/// A choice this build does not know, such as one from a preset saved by a
+/// newer version, falls back to the default instead of failing the preset.
+fn or_default<'de, D, T>(d: D) -> Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::de::DeserializeOwned + Default,
+{
+    let value = serde_json::Value::deserialize(d)?;
+    Ok(serde_json::from_value(value).unwrap_or_default())
+}
+
 /// On-disk form. Values are keyed by name so presets survive new settings.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct SavedParams {
     pub values: BTreeMap<String, f32>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "or_default")]
     pub shape: Shape,
     pub mirror: Mirror,
     pub flip_x: bool,
@@ -659,9 +670,9 @@ pub struct SavedParams {
     pub reverse_palette: bool,
     #[serde(default, alias = "circle_flare")]
     pub bass_flare: bool,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "or_default")]
     pub bass_style: BassStyle,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "or_default")]
     pub bass_trigger: BassTrigger,
     #[serde(default)]
     pub bass_colour: Option<[f32; 3]>,
@@ -669,7 +680,7 @@ pub struct SavedParams {
     pub surround_colour: Option<[f32; 3]>,
     #[serde(default = "yes")]
     pub lyrics_preview: bool,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "or_default")]
     pub lyrics_place: LyricsPlace,
     #[serde(default)]
     pub lyrics_justify: bool,
@@ -677,11 +688,11 @@ pub struct SavedParams {
     pub lyrics_upright: bool,
     #[serde(default)]
     pub palette_from_cover: bool,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "or_default")]
     pub backdrop: Backdrop,
     #[serde(default)]
     pub stars: bool,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "or_default")]
     pub material: Material,
 }
 
