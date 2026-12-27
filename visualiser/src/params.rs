@@ -300,20 +300,55 @@ pub enum BassTrigger {
     Bass,
     /// Kick drums only, picked out from the rest of the bass.
     Kick,
+    /// The beat: locks onto the song's tempo and fires on the beat, as often
+    /// as `BpmRate` says.
+    Bpm,
 }
 
 impl BassTrigger {
-    pub const ALL: [BassTrigger; 2] = [BassTrigger::Bass, BassTrigger::Kick];
+    pub const ALL: [BassTrigger; 3] = [BassTrigger::Bass, BassTrigger::Kick, BassTrigger::Bpm];
 
     pub fn label(self) -> &'static str {
         match self {
             BassTrigger::Bass => "Bass",
             BassTrigger::Kick => "Kick",
+            BassTrigger::Bpm => "BPM",
         }
     }
 
     pub fn next(self) -> Self {
         Self::ALL[(self as usize + 1) % Self::ALL.len()]
+    }
+}
+
+/// With the bass effect following the beat: how often it fires.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
+pub enum BpmRate {
+    /// Every other beat.
+    Half,
+    #[default]
+    Normal,
+    /// Twice a beat.
+    Double,
+}
+
+impl BpmRate {
+    pub const ALL: [BpmRate; 3] = [BpmRate::Half, BpmRate::Normal, BpmRate::Double];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            BpmRate::Half => "Half time",
+            BpmRate::Normal => "Every beat",
+            BpmRate::Double => "Double time",
+        }
+    }
+
+    pub fn multiplier(self) -> f32 {
+        match self {
+            BpmRate::Half => 0.5,
+            BpmRate::Normal => 1.0,
+            BpmRate::Double => 2.0,
+        }
     }
 }
 
@@ -370,6 +405,7 @@ pub struct Params {
     pub bass_flare: bool,
     pub bass_style: BassStyle,
     pub bass_trigger: BassTrigger,
+    pub bpm_rate: BpmRate,
     /// Colour of the circle view's bass pulse; `None` uses the palette's own contrast colour.
     pub bass_colour: Option<[f32; 3]>,
     /// Colour for out-of-step (surround) sound in stereo; `None` uses the palette's own.
@@ -406,6 +442,7 @@ impl Default for Params {
             bass_flare: false,
             bass_style: BassStyle::Pulse,
             bass_trigger: BassTrigger::Bass,
+            bpm_rate: BpmRate::Normal,
             bass_colour: None,
             surround_colour: Some([1.0, 0.0, 0.0]),
             lyrics_preview: true,
@@ -586,6 +623,7 @@ impl Params {
             bass_flare: self.bass_flare,
             bass_style: self.bass_style,
             bass_trigger: self.bass_trigger,
+            bpm_rate: self.bpm_rate,
             bass_colour: self.bass_colour,
             surround_colour: self.surround_colour,
             lyrics_preview: self.lyrics_preview,
@@ -612,6 +650,7 @@ impl Params {
             bass_flare: saved.bass_flare,
             bass_style: saved.bass_style,
             bass_trigger: saved.bass_trigger,
+            bpm_rate: saved.bpm_rate,
             bass_colour: saved.bass_colour,
             surround_colour: saved.surround_colour,
             lyrics_preview: saved.lyrics_preview,
@@ -674,6 +713,8 @@ pub struct SavedParams {
     pub bass_style: BassStyle,
     #[serde(default, deserialize_with = "or_default")]
     pub bass_trigger: BassTrigger,
+    #[serde(default, deserialize_with = "or_default")]
+    pub bpm_rate: BpmRate,
     #[serde(default)]
     pub bass_colour: Option<[f32; 3]>,
     #[serde(default)]

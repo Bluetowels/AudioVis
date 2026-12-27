@@ -18,7 +18,7 @@
 
 use crate::midi::Action;
 use crate::params::{
-    Backdrop, BassStyle, BassTrigger, DEFS, LyricsPlace, Material, Mirror, P, PALETTES, SURROUND_COLOURS, Shape, def_of,
+    Backdrop, BassStyle, BassTrigger, BpmRate, DEFS, LyricsPlace, Material, Mirror, P, PALETTES, SURROUND_COLOURS, Shape, def_of,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -310,7 +310,11 @@ fn hello() -> Value {
         section(
             "Bass boost",
             cat(vec![
-                vec![switch("bass_boost", "On"), choice("bass_trigger", "Follows", &BassTrigger::ALL, BassTrigger::label)],
+                vec![
+                    switch("bass_boost", "On"),
+                    choice("bass_trigger", "Follows", &BassTrigger::ALL, BassTrigger::label),
+                    choice("bpm_rate", "Beat rate", &BpmRate::ALL, BpmRate::label),
+                ],
                 sliders(&[P::BassAmount, P::BassCutoff, P::BassRelease, P::BassGlow, P::KickSensitivity, P::KickInterval]),
                 vec![
                     choice("bass_style", "Style", &BassStyle::ALL, BassStyle::label),
