@@ -5,6 +5,7 @@ mod analysis;
 #[cfg(target_os = "android")]
 mod android;
 mod audio;
+mod bpm;
 #[cfg_attr(not(any(windows, target_os = "android")), allow(dead_code))]
 mod cover;
 mod cycle;
@@ -19,10 +20,11 @@ mod render;
 mod surface;
 
 use analysis::{BINS_PER_OCTAVE, BassMeter, F_MIN, KickDetector, N_BINS, Vqt};
+use bpm::{BpmSnapshot, BpmTracker};
 use audio::{Capture, Channel, Source};
 use eframe::egui;
 use midi::{Bindings, Controller};
-use params::{Backdrop, BassStyle, BassTrigger, DEFS, LyricsPlace, Material, Mirror, P, PALETTES, Params, SavedParams, Shape, def_of};
+use params::{Backdrop, BassStyle, BassTrigger, BpmRate, DEFS, LyricsPlace, Material, Mirror, P, PALETTES, Params, SavedParams, Shape, def_of};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::time::Instant;
@@ -207,6 +209,8 @@ struct Options {
     /// Self-test: draw bass as a fill of the dark areas.
     underlay: bool,
     kick: bool,
+    /// Self-test: the bass effect follows the beat.
+    bpm: bool,
     overrides: Vec<(String, f32)>,
     /// Self-test: show this slider's description as if the pointer were resting on it.
     demo_hint: Option<String>,
@@ -250,6 +254,7 @@ impl Default for Options {
             stereo: false,
             underlay: false,
             kick: false,
+            bpm: false,
             overrides: Vec::new(),
             demo_hint: None,
             lyrics: false,
@@ -298,6 +303,7 @@ fn parse_options() -> Options {
             "--stereo" => o.stereo = true,
             "--underlay" => o.underlay = true,
             "--kick" => o.kick = true,
+            "--bpm" => o.bpm = true,
             "--show-hint" => o.demo_hint = args.next(),
             "--lyrics" => o.lyrics = true,
             "--lyrics-justify" => o.lyrics_justify = true,
@@ -541,6 +547,9 @@ struct App {
     aspect: f32,
     bass: BassMeter,
     kick: KickDetector,
+    bpm: BpmTracker,
+    /// What the beat tracker last heard, for the panel.
+    tempo: BpmSnapshot,
     samples: Vec<f32>,
     fresh: Vec<f32>,
     db: [Vec<f32>; 2],
@@ -729,6 +738,9 @@ impl App {
         if options.kick {
             params.bass_trigger = BassTrigger::Kick;
         }
+        if options.bpm {
+            params.bass_trigger = BassTrigger::Bpm;
+        }
         for (key, value) in &options.overrides {
             if let Some(d) = DEFS.iter().find(|d| d.key == key) {
                 params.set(d.id, *value);
@@ -759,6 +771,8 @@ impl App {
             aspect: 16.0 / 9.0,
             bass: BassMeter::new(sample_rate),
             kick: KickDetector::new(sample_rate),
+            bpm: BpmTracker::new(sample_rate),
+            tempo: BpmSnapshot::default(),
             samples: Vec::new(),
             fresh: Vec::new(),
             db: [vec![analysis::SILENCE_DB; N_BINS], vec![analysis::SILENCE_DB; N_BINS]],
@@ -1241,6 +1255,7 @@ impl App {
             if sample_rate != self.vqt.sample_rate {
                 self.bass = BassMeter::new(sample_rate);
                 self.kick = KickDetector::new(sample_rate);
+                self.bpm = BpmTracker::new(sample_rate);
             }
             self.vqt = Vqt::new(sample_rate, window_s, detail);
             self.window_change = None;
@@ -1348,9 +1363,13 @@ impl App {
         };
         // The kick detector is kept listening in either mode, so it is ready the moment it is chosen.
         let kick = self.kick.feed(&self.fresh, p.get(P::KickSensitivity), p.get(P::KickInterval) / 1000.0);
+        // So is the beat tracker, which needs a few seconds to lock on.
+        let (beat, tempo) = self.bpm.process_samples(&self.fresh, p.bpm_rate.multiplier());
+        self.tempo = tempo;
         let hit = match p.bass_trigger {
             BassTrigger::Bass => ((bass_db - (self.bass_reference_db - BASS_RANGE_DB)) / BASS_RANGE_DB).clamp(0.0, 1.0),
             BassTrigger::Kick => kick,
+            BassTrigger::Bpm => beat,
         };
         let release = (-dt * 1000.0 / p.get(P::BassRelease)).exp();
         self.bass_env = hit.max(self.bass_env * release);
@@ -2700,7 +2719,7 @@ impl App {
                 ui.label("Follows");
                 for t in BassTrigger::ALL {
                     let r = ui.selectable_value(&mut self.params.bass_trigger, t, t.label());
-                    self.describe(&r, "What sets the bass effect off. Bass: how loud everything below the bass cutoff is, so kick drums, bass guitar and sub bass all drive it. Kick: kick drums only. A held bass note or a bass line is left out however loud it is, and when the drums drop out the effect stops at once. Kick has its own two sliders, below, and does not use Bass cutoff. On the controller: R button 6.");
+                    self.describe(&r, "What sets the bass effect off. Bass: how loud everything below the bass cutoff is, so kick drums, bass guitar and sub bass all drive it. Kick: kick drums only. A held bass note or a bass line is left out however loud it is, and when the drums drop out the effect stops at once. Kick has its own two sliders, below, and does not use Bass cutoff. BPM: locks onto the song's tempo (60 to 190 BPM) and fires on the beat, even where the drums are quiet. It takes a few seconds to lock on. On the controller: R button 6.");
                 }
             });
             for id in [P::BassAmount, P::BassCutoff, P::BassRelease, P::BassGlow] {
@@ -2710,6 +2729,22 @@ impl App {
                 for id in [P::KickSensitivity, P::KickInterval] {
                     self.slider(ui, id);
                 }
+            }
+            if self.params.bass_trigger == BassTrigger::Bpm {
+                ui.horizontal(|ui| {
+                    for rate in BpmRate::ALL {
+                        let r = ui.selectable_value(&mut self.params.bpm_rate, rate, rate.label());
+                        self.describe(&r, "How often the bass effect fires once it has the beat. Half time: every other beat. Every beat. Double time: twice a beat. The tempo it has found stays the same.");
+                    }
+                });
+                let t = self.tempo;
+                ui.small(if t.locked {
+                    format!("Locked on: {:.1} BPM ({:.0}% sure)", t.bpm, t.confidence * 100.0)
+                } else if t.bpm > 0.0 {
+                    format!("Finding the beat: {:.1} BPM…", t.bpm)
+                } else {
+                    "Listening for a steady beat…".to_string()
+                });
             }
             ui.horizontal(|ui| {
                 for s in BassStyle::ALL {
@@ -3434,6 +3469,16 @@ mod built_in_tests {
         assert!(!built_in::BUILT_IN.is_empty());
         for (name, text) in built_in::BUILT_IN {
             if let Err(e) = serde_json::from_str::<SavedParams>(text) { panic!("{name} does not load: {e}"); }
+        }
+    }
+
+    #[test]
+    fn beat_presets_follow_the_beat() {
+        for name in ["Bunjee Jump", "Colours of the Rainbow", "Golden State"] {
+            let (_, text) = built_in::BUILT_IN.iter().find(|(n, _)| *n == name).unwrap();
+            let p = Params::from_saved(&serde_json::from_str::<SavedParams>(text).unwrap());
+            assert_eq!(p.bass_trigger, BassTrigger::Bpm, "{name}");
+            assert_eq!(p.bpm_rate, BpmRate::Normal, "{name}");
         }
     }
 }

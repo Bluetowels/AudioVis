@@ -143,6 +143,7 @@ function format(d, v) {
 const showWhen = {
   kick_sensitivity: s => s.params.bass_trigger === "Kick",
   kick_interval: s => s.params.bass_trigger === "Kick",
+  bpm_rate: s => s.params.bass_trigger === "Bpm",
   angular: s => s.params.shape === "Circle",
   stereo_emphasis: s => s.params.stereo,
   surround_amount: s => s.params.stereo,

@@ -62,7 +62,7 @@ fn lit(action: Action, params: &Params, show_panel: bool, show_surface: bool, ly
         Action::Toggle(Toggle::AutoGain) => params.auto_gain,
         Action::Toggle(Toggle::BassBoost) => params.bass_boost,
         Action::Toggle(Toggle::ReversePalette) => params.reverse_palette,
-        Action::TriggerNext => params.bass_trigger == BassTrigger::Kick,
+        Action::TriggerNext => params.bass_trigger != BassTrigger::Bass,
         Action::TogglePanel => show_panel,
         Action::ToggleSurface => show_surface,
         Action::ToggleLyrics => lyrics,
