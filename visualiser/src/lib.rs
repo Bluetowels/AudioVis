@@ -161,6 +161,12 @@ const MIDI_PORT: &str = "nanoKONTROL2";
 #[cfg(target_os = "android")]
 const MIDI_PORT: &str = "";
 
+mod built_in {
+    include!(concat!(env!("OUT_DIR"), "/built_in_presets.rs"));
+}
+
+/// Every preset: the ones that come with the app and the ones saved here,
+/// once each, in order.
 fn preset_names() -> Vec<String> {
     let mut names: Vec<String> = std::fs::read_dir(config_dir().join("presets"))
         .map(|dir| {
@@ -169,8 +175,18 @@ fn preset_names() -> Vec<String> {
                 .collect()
         })
         .unwrap_or_default();
+    names.extend(built_in::BUILT_IN.iter().map(|(name, _)| name.to_string()));
     names.sort();
+    names.dedup();
     names
+}
+
+/// A preset's saved text. One saved here wins over a built-in one of the
+/// same name, so changing a built-in preset and saving it keeps the change.
+fn preset_text(name: &str) -> Option<String> {
+    std::fs::read_to_string(config_dir().join("presets").join(format!("{name}.json")))
+        .ok()
+        .or_else(|| built_in::BUILT_IN.iter().find(|(n, _)| *n == name).map(|(_, text)| text.to_string()))
 }
 
 struct Options {
@@ -1097,8 +1113,7 @@ impl App {
     /// A saved preset's settings, keeping the lyrics offset in use: that
     /// belongs to the music app, not the preset.
     fn read_preset(&self, name: &str) -> Option<Params> {
-        let path = config_dir().join("presets").join(format!("{name}.json"));
-        let saved = std::fs::read_to_string(path).ok().and_then(|t| serde_json::from_str::<SavedParams>(&t).ok())?;
+        let saved = preset_text(name).and_then(|t| serde_json::from_str::<SavedParams>(&t).ok())?;
         let mut params = Params::from_saved(&saved);
         params.set(P::LyricsOffset, self.params.target(P::LyricsOffset));
         Some(params)
@@ -1107,7 +1122,7 @@ impl App {
     /// The panel's controls for the preset cycle.
     fn cycle_controls(&mut self, ui: &mut egui::Ui) {
         let r = ui.checkbox(&mut self.cycle.settings.on, "Cycle through presets");
-        self.describe(&r, "Run through the saved presets by itself: each is held for a while, then every slider, colour and switch morphs smoothly into the next preset's. Changes you make while a preset is held stay until the next morph, which starts from wherever they are.");
+        self.describe(&r, "Run through the presets by itself: each is held for a while, then every slider, colour and switch morphs smoothly into the next preset's. Changes you make while a preset is held stay until the next morph, which starts from wherever they are.");
         if !self.cycle.settings.on {
             return;
         }
@@ -3408,4 +3423,17 @@ impl eframe::App for App {
 fn _all_settings_have_a_slider() {
     // Compile-time reminder: DEFS drives presets and MIDI; the panel lists each one by hand.
     let _ = DEFS.len();
+}
+
+#[cfg(test)]
+mod built_in_tests {
+    use super::*;
+
+    #[test]
+    fn built_in_presets_load() {
+        assert!(!built_in::BUILT_IN.is_empty());
+        for (name, text) in built_in::BUILT_IN {
+            if let Err(e) = serde_json::from_str::<SavedParams>(text) { panic!("{name} does not load: {e}"); }
+        }
+    }
 }
